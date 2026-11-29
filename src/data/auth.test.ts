@@ -1,84 +1,99 @@
 /**
- * Kiểm thử hàm thuần `adminStateFor` suy luận trạng thái quyền quản trị từ người dùng Firebase Auth.
- * Chỉ kiểm tra logic thuần, không kết nối Firebase hay giả lập Auth SDK.
+ * Kiểm thử các hàm thuần xử lý xác thực trong `src/data/auth.ts`:
+ * suy luận `AuthState`, đọc claims `email_verified` kèm fallback khi `getIdTokenResult` reject (B1),
+ * ánh xạ mã lỗi Firebase Auth sang tiếng Việt và chờ đồng bộ ghi offline có timeout (B7).
  */
-import { describe, expect, it } from 'vitest'
-import { adminStateFor } from './auth'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  authStateFor,
+  getAuthErrorMessage,
+  resolveEmailVerified,
+  waitForPendingWritesWithTimeout,
+} from './auth'
 
-describe('adminStateFor', () => {
+describe('authStateFor', () => {
   it('trả về signed-out khi chưa có người dùng đăng nhập', () => {
-    expect(adminStateFor(null, 'admin-uid-123')).toEqual({
-      status: 'signed-out',
+    expect(authStateFor(null, false, 0)).toEqual({ status: 'signed-out' })
+    expect(authStateFor(null, true, 3)).toEqual({ status: 'signed-out' })
+  })
+
+  it('trả về unverified khi đã đăng nhập nhưng email chưa xác thực', () => {
+    const user = { uid: 'u1', email: 'ban@example.com', displayName: 'Bạn' }
+    expect(authStateFor(user, false, 2)).toEqual({
+      status: 'unverified',
+      user,
+      tokenRevision: 2,
     })
   })
 
-  it('trả về signed-out ngay cả khi adminUid cấu hình bị rỗng và chưa đăng nhập', () => {
-    // Chưa đăng nhập luôn ưu tiên trạng thái signed-out để màn login hiện nút đăng nhập
-    expect(adminStateFor(null, '')).toEqual({
-      status: 'signed-out',
+  it('trả về verified khi đã đăng nhập và email đã xác thực', () => {
+    const user = { uid: 'u1', email: 'ban@example.com', displayName: 'Bạn' }
+    expect(authStateFor(user, true, 4)).toEqual({
+      status: 'verified',
+      user,
+      tokenRevision: 4,
     })
   })
+})
 
-  it('trả về admin khi UID của người dùng khớp với adminUid', () => {
-    expect(
-      adminStateFor(
-        { uid: 'admin-uid-123', email: 'chung@example.com' },
-        'admin-uid-123',
-      ),
-    ).toEqual({
-      status: 'admin',
-      uid: 'admin-uid-123',
-    })
+describe('resolveEmailVerified (B1)', () => {
+  it('ưu tiên đọc claims.email_verified từ JWT thay vì user.emailVerified để tránh race sau reload()', async () => {
+    const staleJwtUser = {
+      emailVerified: true,
+      getIdTokenResult: vi.fn().mockResolvedValue({ claims: { email_verified: false } }),
+    }
+    expect(await resolveEmailVerified(staleJwtUser)).toBe(false)
+
+    const freshJwtUser = {
+      emailVerified: false,
+      getIdTokenResult: vi.fn().mockResolvedValue({ claims: { email_verified: true } }),
+    }
+    expect(await resolveEmailVerified(freshJwtUser)).toBe(true)
   })
 
-  it('cắt khoảng trắng thừa của adminUid khi so khớp UID quản trị', () => {
-    // Biến môi trường .env đôi khi dính khoảng trắng hoặc ký tự xuống dòng cuối
-    expect(
-      adminStateFor(
-        { uid: 'admin-uid-123', email: 'chung@example.com' },
-        '  admin-uid-123 \n',
-      ),
-    ).toEqual({
-      status: 'admin',
-      uid: 'admin-uid-123',
-    })
+  it('rơi về user.emailVerified khi getIdTokenResult() bị reject do mất mạng lúc token hết hạn', async () => {
+    const offlineVerifiedUser = {
+      emailVerified: true,
+      getIdTokenResult: vi.fn().mockRejectedValue(new Error('auth/network-request-failed')),
+    }
+    expect(await resolveEmailVerified(offlineVerifiedUser)).toBe(true)
+
+    const offlineUnverifiedUser = {
+      emailVerified: false,
+      getIdTokenResult: vi.fn().mockRejectedValue(new Error('auth/network-request-failed')),
+    }
+    expect(await resolveEmailVerified(offlineUnverifiedUser)).toBe(false)
+  })
+})
+
+describe('getAuthErrorMessage', () => {
+  it('dịch đầy đủ các mã lỗi Firebase Auth sang thông báo tiếng Việt rõ ràng', () => {
+    expect(getAuthErrorMessage({ code: 'auth/unauthorized-domain' })).toContain('Tên miền')
+    expect(getAuthErrorMessage({ code: 'auth/account-exists-with-different-credential' })).toContain(
+      'phương thức đăng nhập khác',
+    )
+    expect(getAuthErrorMessage({ code: 'auth/popup-blocked' })).toContain('popup')
+    expect(getAuthErrorMessage({ code: 'auth/popup-closed-by-user' })).toContain('đóng cửa sổ')
+    expect(getAuthErrorMessage({ code: 'auth/network-request-failed' })).toContain('kết nối mạng')
+    expect(getAuthErrorMessage({ code: 'auth/quota-exceeded' })).toContain('hạn mức')
+    expect(getAuthErrorMessage({ code: 'auth/user-disabled' })).toContain('vô hiệu hóa')
+    expect(getAuthErrorMessage(new Error('unknown'))).toContain('thất bại')
+  })
+})
+
+describe('waitForPendingWritesWithTimeout (B7)', () => {
+  it('trả về synced khi waitForPendingWrites hoàn tất trước thời hạn', async () => {
+    const result = await waitForPendingWritesWithTimeout(
+      {} as never,
+      500,
+      () => Promise.resolve(),
+    )
+    expect(result).toBe('synced')
   })
 
-  it('trả về not-admin kèm email khi UID không khớp với adminUid', () => {
-    expect(
-      adminStateFor(
-        { uid: 'guest-uid-456', email: 'banbe@example.com' },
-        'admin-uid-123',
-      ),
-    ).toEqual({
-      status: 'not-admin',
-      email: 'banbe@example.com',
-    })
-  })
-
-  it('giữ nguyên email là null khi tài khoản khác không có email', () => {
-    expect(
-      adminStateFor({ uid: 'guest-uid-456', email: null }, 'admin-uid-123'),
-    ).toEqual({
-      status: 'not-admin',
-      email: null,
-    })
-  })
-
-  it('trả về not-admin khi adminUid bị để trống hoặc chỉ chứa khoảng trắng', () => {
-    // Bảo vệ an toàn: nếu VITE_ADMIN_UID chưa được cấu hình thì không ai được coi là admin
-    expect(
-      adminStateFor({ uid: '', email: 'chung@example.com' }, ''),
-    ).toEqual({
-      status: 'not-admin',
-      email: 'chung@example.com',
-    })
-
-    expect(
-      adminStateFor({ uid: 'anyone', email: 'chung@example.com' }, '   '),
-    ).toEqual({
-      status: 'not-admin',
-      email: 'chung@example.com',
-    })
+  it('trả về timed-out khi quá thời hạn chờ đồng bộ', async () => {
+    const never = new Promise<void>(() => {})
+    const result = await waitForPendingWritesWithTimeout({} as never, 15, () => never)
+    expect(result).toBe('timed-out')
   })
 })

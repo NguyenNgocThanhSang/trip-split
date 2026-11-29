@@ -1,15 +1,14 @@
 // @vitest-environment jsdom
 /**
- * Kiểm thử trang danh sách chuyến đi của Admin (`AdminTrips`) trên môi trường jsdom.
- * Kiểm tra hộp đồng bộ dữ liệu đa người dùng (PR-A): đếm chuyến thiếu `ownerUid`,
- * khóa nút khi đang chạy, hiển thị hậu kiểm khớp/lệch và báo lỗi khi thất bại.
+ * Kiểm thử trang danh sách chuyến đi cá nhân (`AdminTrips` tại `/trips`) trên môi trường jsdom:
+ * hiển thị email đang đăng nhập, truyền `(uid, tokenRevision)` vào `useTripList`, liên kết đường dẫn mới
+ * và luồng đăng xuất an toàn kiểm tra hàng đợi ghi offline qua `waitForPendingWritesWithTimeout` (B7).
  */
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useAdmin } from '@/data/auth'
-import { type LegacySyncReport, syncLegacyDataForAdmin } from '@/data/migration'
+import { signOut, useAuth, waitForPendingWritesWithTimeout } from '@/data/auth'
 import { useTripList } from '@/data/trips'
 import type { Trip } from '@/data/types'
 import { AdminTrips } from './AdminTrips'
@@ -19,8 +18,9 @@ vi.mock('@/data/firebase', () => ({
 }))
 
 vi.mock('@/data/auth', () => ({
-  useAdmin: vi.fn(),
+  useAuth: vi.fn(),
   signOut: vi.fn(),
+  waitForPendingWritesWithTimeout: vi.fn(),
 }))
 
 vi.mock('@/data/trips', () => ({
@@ -28,21 +28,18 @@ vi.mock('@/data/trips', () => ({
   updateTrip: vi.fn(),
 }))
 
-vi.mock('@/data/migration', () => ({
-  syncLegacyDataForAdmin: vi.fn(),
-}))
-
-const mockUseAdmin = vi.mocked(useAdmin)
+const mockUseAuth = vi.mocked(useAuth)
+const mockSignOut = vi.mocked(signOut)
+const mockWaitForPendingWritesWithTimeout = vi.mocked(waitForPendingWritesWithTimeout)
 const mockUseTripList = vi.mocked(useTripList)
-const mockSyncLegacyDataForAdmin = vi.mocked(syncLegacyDataForAdmin)
 
 const ts = {} as Trip['createdAt']
 
-function makeTrip(id: string, name: string, ownerUid?: string): Trip {
+function makeTrip(id: string, name: string, ownerUid = 'alice-uid'): Trip {
   return {
     id,
-    name,
     ownerUid,
+    name,
     members: [
       { id: 'sang', name: 'Sang', hasStaticQr: false },
       { id: 'chung', name: 'Chung', hasStaticQr: false },
@@ -56,11 +53,17 @@ function makeTrip(id: string, name: string, ownerUid?: string): Trip {
 }
 
 beforeEach(() => {
-  mockUseAdmin.mockReturnValue({ status: 'admin', uid: 'admin-uid-123' })
+  mockUseAuth.mockReturnValue({
+    status: 'verified',
+    user: { uid: 'alice-uid', email: 'alice@example.com', displayName: 'Alice' },
+    tokenRevision: 1,
+  })
   mockUseTripList.mockReturnValue({
     status: 'ok',
-    trips: [makeTrip('t1', 'Đà Lạt cũ'), makeTrip('t2', 'Phú Quốc mới', 'admin-uid-123')],
+    trips: [makeTrip('t1', 'Đà Lạt 2026')],
   })
+  mockWaitForPendingWritesWithTimeout.mockResolvedValue('synced')
+  mockSignOut.mockResolvedValue()
 })
 
 afterEach(() => {
@@ -68,36 +71,44 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-describe('AdminTrips — Hộp đồng bộ dữ liệu đa người dùng (PR-A)', () => {
-  it('hiển thị số chuyến đang thiếu ownerUid và ẩn hộp đồng bộ nếu không phải admin', () => {
-    const { rerender } = render(
+describe('AdminTrips (/trips)', () => {
+  it('hiển thị email đang đăng nhập, truyền (uid, tokenRevision) vào useTripList và dùng đường dẫn /trips, /friends', () => {
+    render(
       <MemoryRouter>
         <AdminTrips />
       </MemoryRouter>,
     )
 
-    expect(screen.getByText(/đồng bộ dữ liệu đa người dùng/i)).toBeInTheDocument()
-    expect(screen.getByText(/1 chuyến chưa gắn ownerUid/i)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /đồng bộ chuyến đi & danh bạ/i })).toBeEnabled()
-
-    mockUseAdmin.mockReturnValue({ status: 'not-admin', email: 'other@example.com' })
-    rerender(
-      <MemoryRouter>
-        <AdminTrips />
-      </MemoryRouter>,
+    expect(mockUseTripList).toHaveBeenCalledWith('alice-uid', 1)
+    expect(screen.getByText('alice@example.com')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /danh bạ/i })).toHaveAttribute('href', '/friends')
+    expect(screen.getByRole('link', { name: /tạo chuyến đi mới/i })).toHaveAttribute(
+      'href',
+      '/trips/new',
     )
-    expect(screen.queryByText(/đồng bộ dữ liệu đa người dùng/i)).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /đà lạt 2026/i })).toHaveAttribute('href', '/trips/t1')
   })
 
-  it('khóa nút trong khi đang đồng bộ và hiển thị kết quả hậu kiểm khớp 1-1 khi hoàn tất', async () => {
+  it('đăng xuất ngay khi waitForPendingWritesWithTimeout trả về synced', async () => {
     const user = userEvent.setup()
-    let resolveSync: (value: LegacySyncReport) => void = () => {}
-    mockSyncLegacyDataForAdmin.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolveSync = resolve
-        }),
+    render(
+      <MemoryRouter>
+        <AdminTrips />
+      </MemoryRouter>,
     )
+
+    await user.click(screen.getByRole('button', { name: 'Đăng xuất' }))
+
+    await waitFor(() => {
+      expect(mockWaitForPendingWritesWithTimeout).toHaveBeenCalledWith(expect.anything(), 2500)
+      expect(mockSignOut).toHaveBeenCalledTimes(1)
+    })
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
+  it('mở hộp thoại xác nhận nếu chờ đồng bộ quá hạn 2.5s (timed-out) và chỉ đăng xuất khi người dùng đồng ý (B7)', async () => {
+    const user = userEvent.setup()
+    mockWaitForPendingWritesWithTimeout.mockResolvedValue('timed-out')
 
     render(
       <MemoryRouter>
@@ -105,63 +116,21 @@ describe('AdminTrips — Hộp đồng bộ dữ liệu đa người dùng (PR-A
       </MemoryRouter>,
     )
 
-    const syncButton = screen.getByRole('button', { name: /đồng bộ chuyến đi & danh bạ/i })
-    await user.click(syncButton)
+    await user.click(screen.getByRole('button', { name: 'Đăng xuất' }))
 
-    expect(syncButton).toBeDisabled()
-    expect(mockSyncLegacyDataForAdmin).toHaveBeenCalledTimes(1)
-    expect(mockSyncLegacyDataForAdmin).toHaveBeenCalledWith(expect.anything(), 'admin-uid-123')
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument()
+    expect(mockSignOut).not.toHaveBeenCalled()
 
-    resolveSync({
-      tripsClaimed: 1,
-      friendsWritten: 5,
-      friendsRemoved: 0,
-      totalTrips: 2,
-      missingOwnerTripsCount: 0,
-      legacyFriendsCount: 5,
-      mirroredFriendsCount: 5,
-      friendsMatched: true,
-    })
+    await user.click(screen.getByRole('button', { name: 'Ở lại' }))
+    expect(mockSignOut).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Đăng xuất' }))
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Vẫn đăng xuất' }))
 
     await waitFor(() => {
-      expect(syncButton).toBeEnabled()
-    })
-    expect(screen.getByText(/chuyến thiếu ownerUid:\s*0 \/ 2/i)).toBeInTheDocument()
-    expect(screen.getByText(/5 ↔ 5.*đã khớp/i)).toBeInTheDocument()
-  })
-
-  it('hiển thị cảnh báo khi hậu kiểm bị lệch hoặc đồng bộ ném lỗi', async () => {
-    const user = userEvent.setup()
-    mockSyncLegacyDataForAdmin.mockResolvedValueOnce({
-      tripsClaimed: 0,
-      friendsWritten: 3,
-      friendsRemoved: 0,
-      totalTrips: 2,
-      missingOwnerTripsCount: 1,
-      legacyFriendsCount: 3,
-      mirroredFriendsCount: 2,
-      friendsMatched: false,
-    })
-
-    render(
-      <MemoryRouter>
-        <AdminTrips />
-      </MemoryRouter>,
-    )
-
-    const syncButton = screen.getByRole('button', { name: /đồng bộ chuyến đi & danh bạ/i })
-    await user.click(syncButton)
-
-    await waitFor(() => {
-      expect(screen.getByText(/chuyến thiếu ownerUid:\s*1 \/ 2/i)).toBeInTheDocument()
-    })
-    expect(screen.getByText(/3 ↔ 2.*lệch dữ liệu/i)).toBeInTheDocument()
-
-    mockSyncLegacyDataForAdmin.mockRejectedValueOnce(new Error('permission-denied'))
-    await user.click(syncButton)
-
-    await waitFor(() => {
-      expect(screen.getByText(/không thể đồng bộ dữ liệu/i)).toBeInTheDocument()
+      expect(mockSignOut).toHaveBeenCalledTimes(1)
     })
   })
 })

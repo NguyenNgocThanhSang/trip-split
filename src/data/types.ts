@@ -5,7 +5,7 @@
 import type { Timestamp } from 'firebase/firestore'
 import type { VND } from '@/lib/types'
 
-/** Dữ liệu thô của một người bạn trong collection `friends/{friendId}` (chỉ Admin truy cập). */
+/** Dữ liệu thô của một người bạn trong subcollection `users/{uid}/friends/{friendId}` (chỉ chủ sở hữu truy cập). */
 export interface FriendDoc {
   /** Tên hiển thị trong danh bạ (1..40 ký tự). */
   name: string
@@ -51,8 +51,8 @@ export interface Member {
 
 /** Dữ liệu thô của document chuyến đi trong collection `trips/{tripId}`. */
 export interface TripDoc {
-  /** Mã UID chủ sở hữu chuyến đi (tùy chọn ở giai đoạn Bridge PR-A, bắt buộc từ PR-B). */
-  ownerUid?: string
+  /** Mã UID chủ sở hữu chuyến đi (bắt buộc, `1..128` ký tự, bất biến sau khi tạo). */
+  ownerUid: string
   /** Tên chuyến đi (1..100 ký tự, vd: `"Đà Lạt 2026"`). */
   name: string
   /** Ngày bắt đầu chuyến đi dạng ISO `"YYYY-MM-DD"` (tùy chọn). */

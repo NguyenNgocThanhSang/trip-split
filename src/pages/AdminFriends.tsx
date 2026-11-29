@@ -1,6 +1,6 @@
 /**
- * Màn hình quản lý danh bạ bạn bè của Admin (`/admin/friends`).
- * Cho phép thêm, sửa, xóa bạn bè kèm thông tin ngân hàng (VietQR) và ảnh QR MoMo tĩnh đã nén.
+ * Màn hình quản lý danh bạ bạn bè cá nhân (`/friends`).
+ * Cho phép thêm, sửa, xóa bạn bè kèm thông tin ngân hàng (VietQR) và ảnh QR MoMo tĩnh đã nén trong `users/{uid}/friends`.
  */
 import { type ChangeEvent, type FormEvent, useState } from 'react'
 import { Link } from 'react-router-dom'
@@ -33,6 +33,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useAuth } from '@/data/auth'
 import { db } from '@/data/firebase'
 import { deleteFriend, saveFriend, useFriends } from '@/data/friends'
 import type { Friend } from '@/data/types'
@@ -60,7 +61,10 @@ function normalizeAccountName(raw: string): string {
  * @returns Giao diện quản lý danh bạ bạn bè
  */
 export function AdminFriends() {
-  const { status, friends } = useFriends()
+  const auth = useAuth()
+  const ownerUid = auth.status === 'verified' ? auth.user.uid : ''
+  const tokenRevision = auth.status === 'verified' ? auth.tokenRevision : 0
+  const { status, friends } = useFriends(ownerUid, tokenRevision)
 
   const [modalOpen, setModalOpen] = useState(false)
   const [editingFriend, setEditingFriend] = useState<Friend | null>(null)
@@ -182,7 +186,7 @@ export function AdminFriends() {
 
     setIsSaving(true)
     try {
-      await saveFriend(db, {
+      await saveFriend(db, ownerUid, {
         id: editingFriend?.id,
         name: trimmedName,
         bankBin: bankBin.trim() || undefined,
@@ -223,7 +227,7 @@ export function AdminFriends() {
     const target = deletingFriend
     setIsDeleting(true)
     try {
-      await deleteFriend(db, target.id)
+      await deleteFriend(db, ownerUid, target.id)
       toast.success(`Đã xóa ${target.name} khỏi danh bạ.`)
       setDeletingFriend(null)
     } catch (error) {
@@ -245,7 +249,7 @@ export function AdminFriends() {
             className="min-h-11 min-w-11 shrink-0"
             aria-label="Quay lại danh sách chuyến đi"
           >
-            <Link to="/admin/trips">
+            <Link to="/trips">
               <ArrowLeft />
             </Link>
           </Button>
@@ -271,7 +275,7 @@ export function AdminFriends() {
           <AlertCircle />
           <AlertTitle>Không tải được danh bạ</AlertTitle>
           <AlertDescription>
-            Kiểm tra lại kết nối mạng hoặc phiên đăng nhập quản trị rồi tải lại trang.
+            Kiểm tra lại kết nối mạng hoặc phiên đăng nhập rồi tải lại trang.
           </AlertDescription>
         </Alert>
       )}

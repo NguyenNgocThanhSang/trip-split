@@ -41,7 +41,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { useAdmin } from '@/data/auth'
+import { useAuth } from '@/data/auth'
 import {
   addExpense,
   deleteExpense,
@@ -59,6 +59,7 @@ import {
 import { updateTrip, useTrip } from '@/data/trips'
 import type { Expense, Payment, Trip } from '@/data/types'
 import { useMe } from '@/hooks/useMe'
+import { isEmbeddedWebView } from '@/lib/authUtils'
 import { computeBalances } from '@/lib/balances'
 import { formatDateVN } from '@/lib/date'
 import { logError, logInfo, logWarn } from '@/lib/logger'
@@ -220,6 +221,9 @@ function TripLoadedView({
 
   const meName = me ? memberById.get(me)?.name ?? null : null
   const myRow = me ? rows.find((r) => r.memberId === me) : undefined
+  const inEmbeddedWebView = isEmbeddedWebView(
+    typeof navigator !== 'undefined' ? navigator.userAgent : '',
+  )
 
   const canAddExpense = isAdmin || (trip.allowGuestExpenses && !trip.locked)
   const canMarkPaid = isAdmin || !trip.locked
@@ -270,6 +274,22 @@ function TripLoadedView({
       toast.success('Đã copy link')
     } catch (error) {
       logWarn('trip.copyLink', 'Không copy được link chuyến đi', {
+        tripId: trip.id,
+        reason: error instanceof Error ? error.message : String(error),
+      })
+      toast.error('Không thể copy tự động. Hãy sao chép từ thanh địa chỉ.')
+    }
+  }
+
+  /**
+   * Sao chép liên kết chuyến đi để chủ chuyến mở ngoài Zalo/Messenger bằng Safari hoặc Chrome (B6).
+   */
+  async function handleCopyTripLinkForBrowser() {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/t/${trip.id}`)
+      toast.success('Đã copy link! Hãy dán vào Safari hoặc Chrome để đăng nhập.')
+    } catch (error) {
+      logWarn('trip.copyLinkBrowser', 'Không copy được link chuyến đi trong WebView', {
         tripId: trip.id,
         reason: error instanceof Error ? error.message : String(error),
       })
@@ -502,7 +522,7 @@ function TripLoadedView({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">
-                <DropdownMenuItem onSelect={() => navigate(`/admin/trips/${trip.id}`)}>
+                <DropdownMenuItem onSelect={() => navigate(`/trips/${trip.id}`)}>
                   Chỉnh sửa chuyến đi
                 </DropdownMenuItem>
                 <DropdownMenuItem
@@ -785,6 +805,33 @@ function TripLoadedView({
       >
         <ReminderActions text={groupReminderText} />
       </ResponsiveModal>
+
+      {!isAdmin && (
+        <footer className="mt-auto px-4 pt-2 pb-4 text-center text-xs text-muted-foreground">
+          {inEmbeddedWebView ? (
+            <div className="flex flex-col items-center gap-1">
+              <span>Bạn là người tạo chuyến này? Mở bằng Safari/Chrome để đăng nhập.</span>
+              <Button
+                type="button"
+                variant="link"
+                size="sm"
+                className="min-h-11 px-2 text-xs"
+                onClick={() => void handleCopyTripLinkForBrowser()}
+              >
+                <Copy />
+                Copy link, mở bằng Safari/Chrome
+              </Button>
+            </div>
+          ) : (
+            <Link
+              to={`/login?next=${encodeURIComponent(`/t/${trip.id}`)}`}
+              className="inline-flex min-h-11 items-center underline-offset-4 hover:text-foreground hover:underline"
+            >
+              Bạn là người tạo chuyến này? Đăng nhập
+            </Link>
+          )}
+        </footer>
+      )}
     </div>
   )
 }
@@ -796,7 +843,7 @@ function TripLoadedView({
  */
 export function TripPage() {
   const { tripId = '' } = useParams()
-  const adminState = useAdmin()
+  const authState = useAuth()
   const tripState = useTrip(tripId)
   const expensesState = useExpenses(tripId)
   const paymentsState = usePayments(tripId)
@@ -889,10 +936,13 @@ export function TripPage() {
     )
   }
 
+  const isTripOwner =
+    authState.status === 'verified' && tripState.trip.ownerUid === authState.user.uid
+
   return (
     <TripLoadedView
       trip={tripState.trip}
-      isAdmin={adminState.status === 'admin'}
+      isAdmin={isTripOwner}
       dataReady={dataReady}
       expenses={expensesState.expenses}
       payments={paymentsState.payments}

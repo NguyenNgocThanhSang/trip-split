@@ -1,10 +1,11 @@
 /**
- * Màn hình đăng nhập quản trị viên (`/admin`).
- * Xử lý 4 trạng thái từ `useAdmin()`: đang kiểm tra, chưa đăng nhập, sai tài khoản admin và đã đăng nhập hợp lệ.
+ * Màn hình đăng nhập TripSplit (`/login`).
+ * Xử lý 4 trạng thái từ `useAuth()`: đang kiểm tra, chưa đăng nhập (hỗ trợ Google Popup hoặc cảnh báo WebView Zalo/Messenger),
+ * tài khoản chưa xác thực email (`unverified`) và đã đăng nhập hợp lệ (`verified` → chuyển về `?next=` an toàn).
  */
+import { ArrowLeft, Copy, ExternalLink, LogIn, LogOut, ShieldAlert } from 'lucide-react'
 import { useState } from 'react'
-import { Link, Navigate } from 'react-router-dom'
-import { ArrowLeft, LogIn, LogOut, ShieldAlert } from 'lucide-react'
+import { Link, Navigate, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -17,47 +18,29 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
-import { signInWithGoogle, signOut, useAdmin } from '@/data/auth'
+import { getAuthErrorMessage, signInWithGoogle, signOut, useAuth } from '@/data/auth'
+import { isEmbeddedWebView, sanitizeNextPath } from '@/lib/authUtils'
 import { logError, logWarn } from '@/lib/logger'
 
 /**
- * Chuyển đổi mã lỗi Firebase Auth khi mở popup Google sang thông báo tiếng Việt dễ hiểu.
+ * Trang đăng nhập TripSplit bằng Google Sign-In.
+ * Tự động chuyển tới `?next=` (hoặc `/trips`) khi tài khoản đã xác thực email.
  *
- * @param error Lỗi ném ra từ `signInWithGoogle`
- * @returns Chuỗi thông báo tiếng Việt phù hợp để hiển thị bằng toast
- */
-function getSignInErrorMessage(error: unknown): string {
-  const code =
-    typeof error === 'object' && error !== null && 'code' in error
-      ? String((error as { code?: unknown }).code)
-      : ''
-
-  switch (code) {
-    case 'auth/popup-closed-by-user':
-    case 'auth/cancelled-popup-request':
-      return 'Bạn đã đóng cửa sổ đăng nhập Google.'
-    case 'auth/popup-blocked':
-      return 'Trình duyệt đang chặn cửa sổ bật lên. Vui lòng cho phép popup rồi thử lại.'
-    case 'auth/network-request-failed':
-      return 'Không có kết nối mạng. Vui lòng kiểm tra và thử lại.'
-    default:
-      return 'Đăng nhập Google thất bại. Vui lòng thử lại.'
-  }
-}
-
-/**
- * Trang đăng nhập quản trị viên TripSplit bằng Google Sign-In.
- * Tự động chuyển tới `/admin/trips` nếu đã xác thực đúng UID quản trị.
- *
- * @returns Giao diện đăng nhập, cảnh báo sai quyền hoặc điều hướng sang danh sách chuyến đi
+ * @returns Giao diện đăng nhập, cảnh báo WebView/tài khoản chưa xác thực hoặc điều hướng sang trang đích
  */
 export function AdminLogin() {
-  const admin = useAdmin()
+  const auth = useAuth()
+  const [searchParams] = useSearchParams()
   const [isSubmitting, setIsSubmitting] = useState(false)
 
-  // Đã đúng tài khoản quản trị thì đi thẳng vào danh sách chuyến đi
-  if (admin.status === 'admin') {
-    return <Navigate to="/admin/trips" replace />
+  const nextPath = sanitizeNextPath(searchParams.get('next'))
+  const inEmbeddedWebView = isEmbeddedWebView(
+    typeof navigator !== 'undefined' ? navigator.userAgent : '',
+  )
+
+  // Đã đăng nhập và xác thực email -> đi thẳng tới trang đích hợp lệ
+  if (auth.status === 'verified') {
+    return <Navigate to={nextPath} replace />
   }
 
   /**
@@ -68,7 +51,7 @@ export function AdminLogin() {
     try {
       await signInWithGoogle()
     } catch (error) {
-      const message = getSignInErrorMessage(error)
+      const message = getAuthErrorMessage(error)
       if (message.includes('đóng cửa sổ')) {
         logWarn('auth.signIn', message)
       } else {
@@ -81,7 +64,22 @@ export function AdminLogin() {
   }
 
   /**
-   * Đăng xuất tài khoản không có quyền admin để người dùng chọn lại đúng tài khoản Google.
+   * Sao chép URL trang đăng nhập hiện tại khi người dùng mở trong WebView Zalo/Messenger để dán vào Safari/Chrome.
+   */
+  async function handleCopyLoginLink() {
+    try {
+      await navigator.clipboard.writeText(window.location.href)
+      toast.success('Đã copy link! Hãy mở bằng Safari hoặc Chrome để đăng nhập Google.')
+    } catch (error) {
+      logWarn('auth.copyLoginLink', 'Không copy được link trong WebView', {
+        reason: error instanceof Error ? error.message : String(error),
+      })
+      toast.error('Không thể copy tự động. Hãy sao chép đường dẫn từ thanh địa chỉ.')
+    }
+  }
+
+  /**
+   * Đăng xuất tài khoản chưa xác thực email để người dùng chọn tài khoản khác.
    */
   async function handleSignOut() {
     setIsSubmitting(true)
@@ -100,41 +98,61 @@ export function AdminLogin() {
     <div className="flex min-h-dvh flex-col justify-center gap-4 p-4">
       <Card>
         <CardHeader>
-          <CardTitle>Quản trị TripSplit</CardTitle>
+          <CardTitle>Đăng nhập TripSplit</CardTitle>
           <CardDescription>
-            Đăng nhập bằng tài khoản Google quản trị để tạo chuyến đi, chỉnh sửa thành viên và quản lý danh bạ.
+            Đăng nhập bằng tài khoản Google để tạo chuyến đi riêng, quản lý danh bạ bạn bè và cài đặt chia tiền.
           </CardDescription>
         </CardHeader>
 
         <CardContent className="flex flex-col gap-4">
-          {admin.status === 'loading' && (
+          {auth.status === 'loading' && (
             <div className="flex flex-col gap-3" aria-busy="true">
               <Skeleton className="h-11 w-full rounded-lg" />
               <Skeleton className="h-4 w-2/3" />
             </div>
           )}
 
-          {admin.status === 'signed-out' && (
-            <Button
-              type="button"
-              className="min-h-11 w-full"
-              onClick={handleSignIn}
-              disabled={isSubmitting}
-            >
-              <LogIn />
-              {isSubmitting ? 'Đang mở đăng nhập Google...' : 'Đăng nhập bằng Google'}
-            </Button>
-          )}
+          {auth.status === 'signed-out' &&
+            (inEmbeddedWebView ? (
+              <div className="flex flex-col gap-3">
+                <Alert>
+                  <ExternalLink />
+                  <AlertTitle>Trình duyệt trong Zalo/Messenger chặn đăng nhập Google</AlertTitle>
+                  <AlertDescription>
+                    Hãy bấm sao chép liên kết bên dưới và mở bằng Safari hoặc Chrome để đăng nhập an toàn.
+                  </AlertDescription>
+                </Alert>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11 w-full"
+                  onClick={() => void handleCopyLoginLink()}
+                >
+                  <Copy />
+                  Copy link, mở bằng Safari/Chrome
+                </Button>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                className="min-h-11 w-full"
+                onClick={() => void handleSignIn()}
+                disabled={isSubmitting}
+              >
+                <LogIn />
+                {isSubmitting ? 'Đang mở đăng nhập Google...' : 'Tiếp tục với Google'}
+              </Button>
+            ))}
 
-          {admin.status === 'not-admin' && (
+          {auth.status === 'unverified' && (
             <>
               <Alert variant="destructive">
                 <ShieldAlert />
-                <AlertTitle>Tài khoản này không có quyền admin</AlertTitle>
+                <AlertTitle>Tài khoản này chưa xác thực email</AlertTitle>
                 <AlertDescription>
-                  {admin.email
-                    ? `Bạn đang đăng nhập bằng ${admin.email}. Vui lòng đăng xuất và chọn đúng tài khoản quản trị.`
-                    : 'Vui lòng đăng xuất và chọn đúng tài khoản quản trị.'}
+                  {auth.user.email
+                    ? `Tài khoản ${auth.user.email} chưa xác thực địa chỉ email nên chưa thể tạo hoặc quản lý chuyến đi.`
+                    : 'Tài khoản này chưa xác thực địa chỉ email nên chưa thể tạo hoặc quản lý chuyến đi.'}
                 </AlertDescription>
               </Alert>
 
@@ -142,7 +160,7 @@ export function AdminLogin() {
                 type="button"
                 variant="outline"
                 className="min-h-11 w-full"
-                onClick={handleSignOut}
+                onClick={() => void handleSignOut()}
                 disabled={isSubmitting}
               >
                 <LogOut />

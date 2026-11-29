@@ -1,15 +1,17 @@
 /**
  * Luật bảo mật Cloud Firestore cho TripSplit (Spark plan, không dùng Cloud Functions).
- * Không bao giờ cho phép `list` trên `trips`, không cho khách đọc `friends`, và không cho khách sửa thông tin chuyến/STK/QR.
+ * Phân quyền đa chủ chuyến đi (Multi-Organizer): mỗi người dùng đã xác thực email sở hữu riêng
+ * danh bạ bạn bè và danh sách chuyến đi của mình; khách mở link `/t/<tripId>` không cần đăng nhập,
+ * nhưng không thể liệt kê `trips`, không đọc được `users/{uid}/friends`, và không sửa được thông tin chuyến/STK/QR.
  */
 
 // ===============================================================
-// Assumed Data Model (Mô hình dữ liệu giả định — DESIGN.md §6 & §7.2)
+// Assumed Data Model (Mô hình dữ liệu giả định — DESIGN.md §6 & multi-user-auth-design.md §3, §5.2)
 // ===============================================================
 //
 // Tài liệu rules này giả định các collection và cấu trúc dữ liệu sau:
 //
-// 1. Collection: friends/{friendId} (CHỈ admin đọc/ghi)
+// 1. Subcollection: users/{uid}/friends/{friendId} (CHỈ chủ sở hữu `uid` đã xác thực email đọc/ghi)
 //    - name: string (bắt buộc, 1..40 ký tự) - Tên hiển thị trong danh bạ
 //    - bankBin: string (tùy chọn, đúng 6 chữ số NAPAS) - Mã BIN ngân hàng
 //    - bankShortName: string (tùy chọn, 1..30 ký tự) - Tên ngắn ngân hàng
@@ -20,7 +22,7 @@
 //    - updatedAt: timestamp (bắt buộc, == request.time)
 //
 // 2. Collection: trips/{tripId} (tripId dài đúng 10 ký tự [a-z0-9])
-//    - ownerUid: string (tùy chọn ở PR-A Bridge, 1..128 ký tự, bất biến sau khi gán) - UID chủ sở hữu chuyến đi
+//    - ownerUid: string (bắt buộc, 1..128 ký tự, == request.auth.uid khi tạo, bất biến khi cập nhật) - UID chủ sở hữu chuyến đi
 //    - name: string (bắt buộc, 1..100 ký tự) - Tên chuyến đi
 //    - startDate: string (tùy chọn, YYYY-MM-DD) - Ngày bắt đầu
 //    - endDate: string (tùy chọn, YYYY-MM-DD) - Ngày kết thúc
@@ -39,7 +41,7 @@
 //    - fixedAmounts: map (bắt buộc, keys tập con participantIds) - Phần chia cố định (nếu có)
 //    - note: string (bắt buộc, 0..200 ký tự) - Ghi chú (chuỗi rỗng nếu không có)
 //    - date: string (bắt buộc, YYYY-MM-DD) - Ngày chi tiêu
-//    - createdBy: string (bắt buộc, 'admin' | 'guest', bất biến) - Nguồn tạo khoản chi
+//    - createdBy: string (bắt buộc, 'admin' | 'guest', bất biến) - Nguồn tạo khoản chi ('admin' đại diện cho chủ chuyến)
 //    - createdAt: timestamp (bắt buộc, == request.time khi tạo, bất biến khi cập nhật)
 //    - updatedAt: timestamp (bắt buộc, == request.time)
 //
@@ -48,22 +50,12 @@
 //    - toId: string (bắt buộc, thuộc trip.memberIds, khác fromId) - Người nhận tiền
 //    - amount: int (bắt buộc, 1..1.000.000.000 VND) - Số tiền thực tế đã chuyển
 //    - note: string (bắt buộc, 0..120 ký tự) - Ghi chú thanh toán
-//    - markedBy: string (bắt buộc, 'admin' | 'guest') - Nguồn ghi nhận thanh toán
+//    - markedBy: string (bắt buộc, 'admin' | 'guest') - Nguồn ghi nhận thanh toán ('admin' đại diện cho chủ chuyến)
 //    - paidAt: timestamp (bắt buộc, == request.time) - Thời điểm ghi nhận thanh toán
 //
 // 5. Subcollection: trips/{tripId}/memberQrs/{memberId} (memberId thuộc trip.memberIds)
 //    - dataUrl: string (bắt buộc, <= 100.000 ký tự, data:image/(webp|jpeg|png);base64,...) - Ảnh QR MoMo tĩnh
 //    - updatedAt: timestamp (bắt buộc, == request.time)
-//
-// 6. Subcollection: users/{uid}/friends/{friendId} (CHỈ admin đọc/ghi trong ngăn UID của mình ở PR-A; bản sao mirror từ /friends)
-//    - name: string (bắt buộc, 1..40 ký tự) - Tên hiển thị trong danh bạ
-//    - bankBin: string (tùy chọn, đúng 6 chữ số NAPAS) - Mã BIN ngân hàng
-//    - bankShortName: string (tùy chọn, 1..30 ký tự) - Tên ngắn ngân hàng
-//    - accountNo: string (tùy chọn, 1..25 ký tự) - Số tài khoản ngân hàng
-//    - accountName: string (tùy chọn, 1..60 ký tự) - Tên chủ tài khoản
-//    - momoQrDataUrl: string (tùy chọn, <= 100.000 ký tự, data:image/(webp|jpeg|png);base64,...) - Ảnh QR MoMo đã nén
-//    - createdAt: timestamp (bắt buộc, is timestamp để chép nguyên Timestamp gốc từ /friends khi mirror)
-//    - updatedAt: timestamp (bắt buộc, is timestamp để chép nguyên Timestamp gốc từ /friends khi mirror)
 //
 // ===============================================================
 
@@ -73,18 +65,23 @@ service cloud.firestore {
 
     // ---------- helpers ----------
 
-    // Kiểm tra người gửi request có phải admin duy nhất (so UID cố định qua Firebase Auth) để cấp toàn quyền quản trị.
-    function isAdmin() {
-      return request.auth != null && request.auth.uid == 'BdmGrQUlwkdSxvcPNpNG1qIdKCk1';
+    // Chỉ chấp nhận người dùng đã đăng nhập VÀ đã xác thực email để chống tạo dữ liệu rác hoặc chiếm trước email người khác.
+    function isVerifiedUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
     }
 
-    // Trả về đường dẫn document chuyến đi dùng chung cho exists() và get() trong các subcollection.
+    // Kiểm tra người gọi đã xác thực email và đúng là chủ sở hữu (ownerUid) của document chuyến đi t hay không.
+    function isTripOwner(t) {
+      return isVerifiedUser() && t.get('ownerUid', null) == request.auth.uid;
+    }
+
+    // Trả về đường dẫn document chuyến đi dùng chung cho exists(), existsAfter(), get() và getAfter() trong các subcollection.
     function tripPath(tripId) { return /databases/$(db)/documents/trips/$(tripId); }
 
     // Kiểm tra document chuyến đi cha có tồn tại hay không để chặn đọc/ghi vào subcollection mồ côi.
     function tripExists(tripId) { return exists(tripPath(tripId)); }
 
-    // Đọc dữ liệu document chuyến đi cha để kiểm tra danh sách thành viên và trạng thái khóa/cho phép khách nhập.
+    // Đọc dữ liệu document chuyến đi cha để kiểm tra chủ sở hữu, danh sách thành viên và trạng thái khóa/cho phép khách nhập.
     function trip(tripId) { return get(tripPath(tripId)).data; }
 
     // Kiểm tra số tiền phải là số nguyên VND hợp lệ trong khoảng 1..1 tỷ (chặn số âm, 0, float và tràn giới hạn).
@@ -110,13 +107,13 @@ service cloud.firestore {
 
     // ---------- validators ----------
 
-    // Kiểm tra toàn bộ schema của document chuyến đi (trips) ở giai đoạn Bridge (PR-A): chấp nhận ownerUid tùy chọn để chuyến cũ chưa migrate vẫn sửa được.
+    // Kiểm tra toàn bộ schema của document chuyến đi (trips), bắt buộc có ownerUid hợp lệ để cách ly quyền sở hữu đa người dùng.
     function validTrip(d) {
       return d.keys().hasOnly(['ownerUid','name','startDate','endDate','members','memberIds',
                                'allowGuestExpenses','locked','createdAt','updatedAt'])
-        && d.keys().hasAll(['name','members','memberIds','allowGuestExpenses','locked',
+        && d.keys().hasAll(['ownerUid','name','members','memberIds','allowGuestExpenses','locked',
                             'createdAt','updatedAt'])
-        && (!('ownerUid' in d) || isText(d.ownerUid, 128))
+        && isText(d.ownerUid, 128)
         && isText(d.name, 100)
         && (!('startDate' in d) || isDate(d.startDate))
         && (!('endDate' in d) || isDate(d.endDate))
@@ -153,7 +150,7 @@ service cloud.firestore {
         && d.paidAt == request.time;
     }
 
-    // Kiểm tra schema hồ sơ bạn bè trong danh bạ (friends) khi admin tạo hoặc cập nhật thông tin ngân hàng/QR.
+    // Kiểm tra schema hồ sơ bạn bè trong danh bạ riêng (users/{uid}/friends) khi chủ sở hữu tạo hoặc cập nhật thông tin ngân hàng/QR.
     function validFriend(d) {
       return d.keys().hasOnly(['name','bankBin','bankShortName','accountNo','accountName',
                                'momoQrDataUrl','createdAt','updatedAt'])
@@ -167,124 +164,100 @@ service cloud.firestore {
         && d.updatedAt == request.time;
     }
 
-    // Kiểm tra schema hồ sơ bạn bè khi admin đồng bộ mirror từ /friends sang users/{uid}/friends: cho phép giữ nguyên đối tượng Timestamp gốc thay vì ép request.time.
-    function d_validFriendBridge(d) {
-      return d.keys().hasOnly(['name','bankBin','bankShortName','accountNo','accountName',
-                               'momoQrDataUrl','createdAt','updatedAt'])
-        && d.keys().hasAll(['name','createdAt','updatedAt'])
-        && isText(d.name, 40)
-        && (!('bankBin' in d) || (d.bankBin is string && d.bankBin.matches('^[0-9]{6}$')))
-        && (!('bankShortName' in d) || isText(d.bankShortName, 30))
-        && (!('accountNo' in d) || isText(d.accountNo, 25))
-        && (!('accountName' in d) || isText(d.accountName, 60))
-        && (!('momoQrDataUrl' in d) || isQrDataUrl(d.momoQrDataUrl))
-        && d.createdAt is timestamp
-        && d.updatedAt is timestamp;
-    }
-
     // ---------- collections ----------
 
-    match /friends/{friendId} {
-      // Chỉ admin được đọc và xóa danh bạ vì chứa thông tin ngân hàng cá nhân của bạn bè.
-      allow read, delete: if isAdmin();
-      // Chỉ admin được tạo bạn bè mới khi hợp lệ schema và dùng timestamp máy chủ cho createdAt.
-      allow create: if isAdmin() && validFriend(request.resource.data)
-        && request.resource.data.createdAt == request.time;
-      // Chỉ admin được cập nhật bạn bè khi hợp lệ schema và giữ nguyên createdAt bất biến.
-      allow update: if isAdmin() && validFriend(request.resource.data)
-        && request.resource.data.createdAt == resource.data.createdAt;
-    }
-
+    // Ngăn danh bạ riêng biệt cho từng người dùng đã xác thực email để cách ly hoàn toàn thông tin ngân hàng cá nhân.
     match /users/{uid}/friends/{friendId} {
-      // Chỉ admin được đọc hoặc xóa bản ghi dư trong ngăn UID của chính mình để phục vụ đồng bộ mirror danh bạ lũy đẳng ở PR-A.
-      allow read, delete: if isAdmin() && request.auth.uid == uid;
-      // Chỉ admin được tạo hoặc ghi đè hồ sơ bạn bè mirror vào ngăn UID của chính mình với ràng buộc schema và giữ nguyên Timestamp gốc từ /friends.
-      allow create, update: if isAdmin() && request.auth.uid == uid
-        && d_validFriendBridge(request.resource.data);
+      // Chỉ chính chủ tài khoản đã xác thực email mới được đọc và xóa bạn bè trong ngăn UID của mình.
+      allow read, delete: if isVerifiedUser() && request.auth.uid == uid;
+      // Chỉ chính chủ đã xác thực email mới được tạo bạn bè mới khi hợp lệ schema và dùng timestamp máy chủ cho createdAt.
+      allow create: if isVerifiedUser() && request.auth.uid == uid
+        && validFriend(request.resource.data)
+        && request.resource.data.createdAt == request.time;
+      // Chỉ chính chủ đã xác thực email mới được cập nhật bạn bè khi hợp lệ schema và giữ nguyên createdAt bất biến.
+      allow update: if isVerifiedUser() && request.auth.uid == uid
+        && validFriend(request.resource.data)
+        && request.resource.data.createdAt == resource.data.createdAt;
     }
 
     match /trips/{tripId} {
       // Cho phép mọi người có link (kể cả khách không đăng nhập) đọc 1 chuyến theo tripId ngẫu nhiên 10 ký tự khó đoán.
       allow get: if true;
-      // Chỉ admin được liệt kê toàn bộ danh sách chuyến để khách không thể dò ra các chuyến khác và STK bên trong.
-      allow list: if isAdmin();
-      // Chỉ admin được tạo chuyến mới với tripId đúng 10 ký tự [a-z0-9], hợp lệ schema, createdAt == request.time, và nếu có gửi ownerUid thì bắt buộc bằng UID của chính admin.
-      allow create: if isAdmin()
+      // Chỉ người dùng đã xác thực email mới được liệt kê các chuyến của chính mình; dùng truy cập trường trực tiếp `resource.data.ownerUid` để bộ phân tích query tĩnh của Firestore khớp được `where('ownerUid', '==', uid)`.
+      allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+      // Chỉ người dùng đã xác thực email mới được tạo chuyến đi mới với tripId đúng 10 ký tự [a-z0-9], hợp lệ schema, ownerUid bằng đúng UID của mình và createdAt == request.time.
+      allow create: if isVerifiedUser()
         && tripId.matches('^[a-z0-9]{10}$')
         && validTrip(request.resource.data)
-        && (!('ownerUid' in request.resource.data) || request.resource.data.ownerUid == request.auth.uid)
+        && request.resource.data.ownerUid == request.auth.uid
         && request.resource.data.createdAt == request.time;
-      // Chỉ admin được sửa thông tin chuyến theo 2 nhánh: (1) sửa bình thường giữ createdAt và cấm đổi/xóa ownerUid đã có, hoặc (2) gắn ownerUid lần đầu cho chuyến cũ mà không làm thay đổi updatedAt hay trường khác.
-      allow update: if isAdmin() && (
-        (validTrip(request.resource.data)
-          && request.resource.data.createdAt == resource.data.createdAt
-          && request.resource.data.get('ownerUid', request.auth.uid) == request.auth.uid
-          && (!('ownerUid' in resource.data)
-              || ('ownerUid' in request.resource.data && request.resource.data.ownerUid == resource.data.ownerUid)))
-        ||
-        (!('ownerUid' in resource.data)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerUid'])
-          && request.resource.data.ownerUid == request.auth.uid)
-      );
-      // Chỉ admin được xóa chuyến đi.
-      allow delete: if isAdmin();
+      // Chỉ chủ sở hữu chuyến đi mới được cập nhật thông tin chuyến khi hợp lệ schema và giữ nguyên ownerUid cùng createdAt bất biến.
+      allow update: if isTripOwner(resource.data)
+        && validTrip(request.resource.data)
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.createdAt == resource.data.createdAt;
+      // Chỉ chủ sở hữu chuyến đi mới được xóa chuyến đi của mình.
+      allow delete: if isTripOwner(resource.data);
 
       match /expenses/{expenseId} {
         // Bất kỳ ai có tripId của chuyến đang tồn tại đều đọc được danh sách chi tiêu của chuyến đó.
         allow read: if tripExists(tripId);
 
-        // Cho phép tạo khoản chi hợp lệ khi chuyến tồn tại: admin ghi createdBy='admin', hoặc khách ghi createdBy='guest' khi chuyến chưa khóa và cho phép khách nhập.
+        // Cho phép tạo khoản chi hợp lệ khi chuyến tồn tại: chủ chuyến ghi createdBy='admin', hoặc khách ghi createdBy='guest' khi chuyến chưa khóa và cho phép khách nhập.
         allow create: if tripExists(tripId)
           && validExpense(request.resource.data, trip(tripId))
           && request.resource.data.createdAt == request.time
-          && ( (isAdmin() && request.resource.data.createdBy == 'admin')
+          && ( (isTripOwner(trip(tripId)) && request.resource.data.createdBy == 'admin')
             || (trip(tripId).allowGuestExpenses && !trip(tripId).locked
                 && request.resource.data.createdBy == 'guest') );
 
-        // Cho phép cập nhật khoản chi hợp lệ mà không đổi createdAt/createdBy: admin sửa mọi khoản, khách chỉ sửa khoản do khách tạo khi chuyến mở và cho phép nhập.
+        // Cho phép cập nhật khoản chi hợp lệ mà không đổi createdAt/createdBy: chủ chuyến sửa mọi khoản, khách chỉ sửa khoản do khách tạo khi chuyến mở và cho phép nhập.
         allow update: if tripExists(tripId)
           && validExpense(request.resource.data, trip(tripId))
           && request.resource.data.createdAt == resource.data.createdAt
           && request.resource.data.createdBy == resource.data.createdBy
-          && ( isAdmin()
+          && ( isTripOwner(trip(tripId))
             || (trip(tripId).allowGuestExpenses && !trip(tripId).locked
                 && resource.data.createdBy == 'guest') );
 
-        // Admin được xóa mọi khoản chi; khách chỉ được xóa khoản createdBy=='guest' khi chuyến tồn tại, chưa khóa và đang bật cho phép khách nhập.
-        allow delete: if isAdmin()
-          || (tripExists(tripId) && trip(tripId).allowGuestExpenses && !trip(tripId).locked
-              && resource.data.createdBy == 'guest');
+        // Khi chuyến tồn tại, chủ chuyến được xóa mọi khoản chi; khách chỉ được xóa khoản createdBy=='guest' khi chưa khóa và đang bật cho phép khách nhập.
+        allow delete: if tripExists(tripId)
+          && ( isTripOwner(trip(tripId))
+            || (trip(tripId).allowGuestExpenses && !trip(tripId).locked
+                && resource.data.createdBy == 'guest') );
       }
 
       match /payments/{paymentId} {
         // Bất kỳ ai có tripId của chuyến đang tồn tại đều đọc được lịch sử thanh toán của chuyến đó.
         allow read: if tripExists(tripId);
 
-        // Cho phép ghi nhận thanh toán hợp lệ khi chuyến tồn tại: admin ghi markedBy='admin', hoặc khách ghi markedBy='guest' khi chuyến chưa khóa.
+        // Cho phép ghi nhận thanh toán hợp lệ khi chuyến tồn tại: chủ chuyến ghi markedBy='admin', hoặc khách ghi markedBy='guest' khi chuyến chưa khóa.
         allow create: if tripExists(tripId)
           && validPayment(request.resource.data, trip(tripId))
-          && ( (isAdmin() && request.resource.data.markedBy == 'admin')
+          && ( (isTripOwner(trip(tripId)) && request.resource.data.markedBy == 'admin')
             || (!trip(tripId).locked && request.resource.data.markedBy == 'guest') );
 
         // Cấm hoàn toàn cập nhật bản ghi thanh toán để giữ tính toàn vẹn sổ cái (muốn sửa phải xóa rồi tạo lại).
         allow update: if false;   // muốn sửa thì xóa rồi tạo lại
 
-        // Admin được xóa mọi bản ghi thanh toán; khách chỉ được hoàn tác bản ghi markedBy=='guest' khi chuyến tồn tại và chưa khóa.
-        allow delete: if isAdmin()
-          || (tripExists(tripId) && !trip(tripId).locked && resource.data.markedBy == 'guest');
+        // Khi chuyến tồn tại, chủ chuyến được xóa mọi bản ghi thanh toán; khách chỉ được hoàn tác bản ghi markedBy=='guest' khi chuyến chưa khóa.
+        allow delete: if tripExists(tripId)
+          && ( isTripOwner(trip(tripId))
+            || (!trip(tripId).locked && resource.data.markedBy == 'guest') );
       }
 
       match /memberQrs/{memberId} {
         // Bất kỳ ai có tripId của chuyến đang tồn tại đều đọc được ảnh QR MoMo tĩnh của thành viên trong chuyến.
         allow read: if tripExists(tripId);
-        // Chỉ admin được tạo hoặc cập nhật ảnh QR MoMo cho thành viên thuộc memberIds (chống khách tráo mã QR nhận tiền); dùng existsAfter/getAfter để hỗ trợ ghi nguyên tử trips và memberQrs trong cùng một writeBatch khi tạo chuyến mới hoặc thêm thành viên mới có ảnh QR.
-        allow create, update: if isAdmin() && existsAfter(tripPath(tripId))
+        // Chỉ chủ sở hữu chuyến mới được tạo hoặc cập nhật ảnh QR MoMo cho thành viên thuộc memberIds (chống khách tráo mã QR nhận tiền); dùng existsAfter/getAfter để hỗ trợ ghi nguyên tử trips và memberQrs trong cùng một writeBatch khi tạo chuyến mới hoặc thêm thành viên mới có ảnh QR.
+        allow create, update: if existsAfter(tripPath(tripId))
+          && isTripOwner(getAfter(tripPath(tripId)).data)
           && memberId in getAfter(tripPath(tripId)).data.memberIds
           && exactKeys(request.resource.data, ['dataUrl','updatedAt'])
           && isQrDataUrl(request.resource.data.dataUrl)
           && request.resource.data.updatedAt == request.time;
-        // Chỉ admin được xóa ảnh QR MoMo của thành viên.
-        allow delete: if isAdmin();
+        // Khi chuyến tồn tại, chỉ chủ sở hữu chuyến mới được xóa ảnh QR MoMo của thành viên.
+        allow delete: if tripExists(tripId) && isTripOwner(trip(tripId));
       }
     }
 

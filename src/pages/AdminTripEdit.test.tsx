@@ -7,7 +7,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useAdmin } from '@/data/auth'
+import { useAuth } from '@/data/auth'
 import { useExpenses } from '@/data/expenses'
 import { useFriends } from '@/data/friends'
 import { usePayments } from '@/data/payments'
@@ -20,7 +20,7 @@ vi.mock('@/data/firebase', () => ({
 }))
 
 vi.mock('@/data/auth', () => ({
-  useAdmin: vi.fn(),
+  useAuth: vi.fn(),
 }))
 
 vi.mock('@/data/friends', () => ({
@@ -46,7 +46,7 @@ vi.mock('@/data/trips', async () => {
   }
 })
 
-const mockUseAdmin = vi.mocked(useAdmin)
+const mockUseAuth = vi.mocked(useAuth)
 const mockUseFriends = vi.mocked(useFriends)
 const mockUseExpenses = vi.mocked(useExpenses)
 const mockUsePayments = vi.mocked(usePayments)
@@ -94,6 +94,7 @@ const friendChung: Friend = {
 
 const existingTrip: Trip = {
   id: 'trip123456',
+  ownerUid: 'alice-uid',
   name: 'Đà Lạt 2026',
   startDate: '2026-12-20',
   endDate: '2026-12-22',
@@ -146,7 +147,11 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
-  mockUseAdmin.mockReturnValue({ status: 'admin', uid: 'admin-uid-123' })
+  mockUseAuth.mockReturnValue({
+    status: 'verified',
+    user: { uid: 'alice-uid', email: 'alice@example.com', displayName: 'Alice' },
+    tokenRevision: 1,
+  })
   mockUseFriends.mockReturnValue({
     status: 'ok',
     friends: [friendMo, friendSang, friendChung],
@@ -168,12 +173,14 @@ describe('AdminTripEdit', () => {
   it('vô hiệu hóa nút Lưu và báo "Cần ít nhất 2 thành viên" khi chọn dưới 2 bạn', async () => {
     const user = userEvent.setup()
     render(
-      <MemoryRouter initialEntries={['/admin/trips/new']}>
+      <MemoryRouter initialEntries={['/trips/new']}>
         <Routes>
-          <Route path="/admin/trips/new" element={<AdminTripEdit />} />
+          <Route path="/trips/new" element={<AdminTripEdit />} />
         </Routes>
       </MemoryRouter>,
     )
+
+    expect(mockUseFriends).toHaveBeenCalledWith('alice-uid', 1)
 
     await user.type(screen.getByLabelText(/tên chuyến đi/i), 'Đà Lạt 2026')
     expect(screen.getByText(/cần ít nhất 2 thành viên/i)).toBeInTheDocument()
@@ -213,9 +220,9 @@ describe('AdminTripEdit', () => {
     mockUsePayments.mockReturnValue({ status: 'ok', payments: [paymentToChung] })
 
     render(
-      <MemoryRouter initialEntries={['/admin/trips/trip123456']}>
+      <MemoryRouter initialEntries={['/trips/trip123456']}>
         <Routes>
-          <Route path="/admin/trips/:tripId" element={<AdminTripEdit />} />
+          <Route path="/trips/:tripId" element={<AdminTripEdit />} />
         </Routes>
       </MemoryRouter>,
     )
@@ -229,10 +236,10 @@ describe('AdminTripEdit', () => {
   it('tạo chuyến mới với danh sách thành viên đúng thứ tự tick và qrs chỉ gồm người có ảnh', async () => {
     const user = userEvent.setup()
     render(
-      <MemoryRouter initialEntries={['/admin/trips/new']}>
+      <MemoryRouter initialEntries={['/trips/new']}>
         <Routes>
-          <Route path="/admin/trips/new" element={<AdminTripEdit />} />
-          <Route path="/admin/trips/:tripId" element={<EditDestinationMarker />} />
+          <Route path="/trips/new" element={<AdminTripEdit />} />
+          <Route path="/trips/:tripId" element={<EditDestinationMarker />} />
         </Routes>
       </MemoryRouter>,
     )
@@ -246,7 +253,7 @@ describe('AdminTripEdit', () => {
 
     expect(mockCreateTrip).toHaveBeenCalledTimes(1)
     const [, ownerUid, tripInput, qrs] = mockCreateTrip.mock.calls[0]
-    expect(ownerUid).toBe('admin-uid-123')
+    expect(ownerUid).toBe('alice-uid')
     expect(tripInput.name).toBe('Đà Lạt 2026')
     expect(tripInput.members.map((m) => m.id)).toEqual(['mo', 'sang', 'chung'])
     expect(tripInput.members.map((m) => m.hasStaticQr)).toEqual([false, true, true])
@@ -262,9 +269,9 @@ describe('AdminTripEdit', () => {
     mockUseTrip.mockReturnValue({ status: 'ok', trip: existingTrip })
 
     render(
-      <MemoryRouter initialEntries={['/admin/trips/trip123456']}>
+      <MemoryRouter initialEntries={['/trips/trip123456']}>
         <Routes>
-          <Route path="/admin/trips/:tripId" element={<AdminTripEdit />} />
+          <Route path="/trips/:tripId" element={<AdminTripEdit />} />
         </Routes>
       </MemoryRouter>,
     )
@@ -292,10 +299,10 @@ describe('AdminTripEdit', () => {
     mockUseTrip.mockReturnValue({ status: 'ok', trip: existingTrip })
 
     render(
-      <MemoryRouter initialEntries={['/admin/trips/trip123456']}>
+      <MemoryRouter initialEntries={['/trips/trip123456']}>
         <Routes>
-          <Route path="/admin/trips/:tripId" element={<AdminTripEdit />} />
-          <Route path="/admin/trips" element={<div data-testid="trips-list-route">Danh sách</div>} />
+          <Route path="/trips/:tripId" element={<AdminTripEdit />} />
+          <Route path="/trips" element={<div data-testid="trips-list-route">Danh sách</div>} />
         </Routes>
       </MemoryRouter>,
     )
@@ -305,5 +312,31 @@ describe('AdminTripEdit', () => {
 
     expect(mockDeleteTripCascade).toHaveBeenCalledWith(expect.anything(), 'trip123456')
     expect(screen.getByTestId('trips-list-route')).toBeInTheDocument()
+  })
+
+  it('chặn hiển thị form sửa khi chuyến đi thuộc sở hữu của người dùng khác', () => {
+    mockUseTrip.mockReturnValue({
+      status: 'ok',
+      trip: { ...existingTrip, ownerUid: 'bob-uid' },
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/trips/trip123456']}>
+        <Routes>
+          <Route path="/trips/:tripId" element={<AdminTripEdit />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByText(/bạn không phải người tạo chuyến đi này/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Lưu' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /xem chuyến đi/i })).toHaveAttribute(
+      'href',
+      '/t/trip123456',
+    )
+    expect(screen.getByRole('link', { name: /về danh sách chuyến đi/i })).toHaveAttribute(
+      'href',
+      '/trips',
+    )
   })
 })

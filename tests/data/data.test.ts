@@ -1,38 +1,41 @@
 /**
- * Bộ kiểm thử tích hợp cho lớp dữ liệu `src/data/*` chạy trực tiếp trên Firestore Emulator.
- * Kiểm tra ghi batch nguyên tử trip + memberQrs, xóa dây chuyền cascade và tương thích với firestore.rules.
+ * Bộ kiểm thử tích hợp cho lớp dữ liệu `src/data/*` (Multi-Organizer) chạy trực tiếp trên Firestore Emulator.
+ * Kiểm tra `createTrip` kèm `ownerUid` + `memberQrs` batch nguyên tử, xóa dây chuyền cascade,
+ * danh bạ riêng theo `users/{uid}/friends` và cách ly dữ liệu giữa Alice ↔ Bob.
  */
 import type { RulesTestEnvironment } from '@firebase/rules-unit-testing'
 import {
   collection,
-  deleteDoc,
   doc,
   type Firestore,
   getDoc,
   getDocs,
-  setDoc,
+  query,
   setLogLevel,
-  Timestamp,
+  where,
 } from 'firebase/firestore'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { addExpense, deleteExpense, updateExpense } from '@/data/expenses'
 import { deleteFriend, saveFriend } from '@/data/friends'
 import { getMemberQr } from '@/data/memberQrs'
-import { syncLegacyDataForAdmin } from '@/data/migration'
 import { addPayment, deletePayment } from '@/data/payments'
 import { createTrip, deleteTripCascade, updateTrip } from '@/data/trips'
-import { ADMIN_UID, makeEnv } from '../helpers/env'
+import { ALICE_UID, BOB_UID, guestDb as makeGuestDb, makeEnv, verifiedDb } from '../helpers/env'
 
 const SAMPLE_QR = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA='
 
 let env: RulesTestEnvironment
 
-function adminDb(): Firestore {
-  return env.authenticatedContext(ADMIN_UID).firestore() as unknown as Firestore
+function aliceDb(): Firestore {
+  return verifiedDb(env, ALICE_UID)
+}
+
+function bobDb(): Firestore {
+  return verifiedDb(env, BOB_UID)
 }
 
 function guestDb(): Firestore {
-  return env.unauthenticatedContext().firestore() as unknown as Firestore
+  return makeGuestDb(env)
 }
 
 beforeAll(async () => {
@@ -48,12 +51,12 @@ afterAll(async () => {
   await env.cleanup()
 })
 
-describe('Lớp dữ liệu Firestore (Emulator)', () => {
+describe('Lớp dữ liệu Firestore (Emulator - Multi-Organizer)', () => {
   it('createTrip tạo ID 10 ký tự, ghi ownerUid, đồng bộ memberIds và ghi memberQrs trong cùng writeBatch', async () => {
-    const db = adminDb()
+    const db = aliceDb()
     const tripId = await createTrip(
       db,
-      ADMIN_UID,
+      ALICE_UID,
       {
         name: 'Đà Lạt 2026',
         startDate: '2026-12-20',
@@ -81,10 +84,9 @@ describe('Lớp dữ liệu Firestore (Emulator)', () => {
     const tripSnap = await getDoc(doc(db, 'trips', tripId))
     expect(tripSnap.exists()).toBe(true)
     const tripData = tripSnap.data()!
-    expect(tripData.ownerUid).toBe(ADMIN_UID)
+    expect(tripData.ownerUid).toBe(ALICE_UID)
     expect(tripData.memberIds).toEqual(['sang', 'chung'])
     expect(tripData.startDate).toBe('2026-12-20')
-    // Trường optional rỗng không được ghi vào document
     expect('endDate' in tripData).toBe(false)
 
     expect(await getMemberQr(guestDb(), tripId, 'sang')).toBe(SAMPLE_QR)
@@ -92,10 +94,10 @@ describe('Lớp dữ liệu Firestore (Emulator)', () => {
   })
 
   it('updateTrip cập nhật memberIds, giữ ownerUid, xóa startDate rỗng, xóa QR cũ và thêm QR cho thành viên mới', async () => {
-    const db = adminDb()
+    const db = aliceDb()
     const tripId = await createTrip(
       db,
-      ADMIN_UID,
+      ALICE_UID,
       {
         name: 'Đà Lạt 2026',
         startDate: '2026-12-20',
@@ -110,7 +112,6 @@ describe('Lớp dữ liệu Firestore (Emulator)', () => {
       { sang: SAMPLE_QR },
     )
 
-    // Bỏ Chung, giữ Sang (xóa QR), thêm Phụng (có QR mới) trong 1 writeBatch
     await updateTrip(
       db,
       tripId,
@@ -131,7 +132,7 @@ describe('Lớp dữ liệu Firestore (Emulator)', () => {
     const tripSnap = await getDoc(doc(db, 'trips', tripId))
     const data = tripSnap.data()!
     expect(data.name).toBe('Đà Lạt cuối năm')
-    expect(data.ownerUid).toBe(ADMIN_UID)
+    expect(data.ownerUid).toBe(ALICE_UID)
     expect(data.memberIds).toEqual(['sang', 'mo', 'phung'])
     expect('startDate' in data).toBe(false)
     expect(await getMemberQr(db, tripId, 'sang')).toBeNull()
@@ -139,10 +140,10 @@ describe('Lớp dữ liệu Firestore (Emulator)', () => {
   })
 
   it('addExpense và addPayment với quyền khách tuân thủ schema rules và ghi đúng tác giả', async () => {
-    const db = adminDb()
+    const db = aliceDb()
     const tripId = await createTrip(
       db,
-      ADMIN_UID,
+      ALICE_UID,
       {
         name: 'Vũng Tàu',
         members: [
@@ -206,9 +207,11 @@ describe('Lớp dữ liệu Firestore (Emulator)', () => {
     expect((await getDocs(collection(guest, 'trips', tripId, 'expenses'))).empty).toBe(true)
   })
 
-  it('saveFriend và deleteFriend xử lý đúng các trường optional khi tạo và cập nhật', async () => {
-    const db = adminDb()
-    const friendId = await saveFriend(db, {
+  it('saveFriend và deleteFriend lưu riêng trong users/{ownerUid}/friends và cách ly giữa Alice với Bob', async () => {
+    const aDb = aliceDb()
+    const bDb = bobDb()
+
+    const aliceFriendId = await saveFriend(aDb, ALICE_UID, {
       name: 'Sang',
       bankBin: '970436',
       bankShortName: 'Vietcombank',
@@ -217,8 +220,18 @@ describe('Lớp dữ liệu Firestore (Emulator)', () => {
       momoQrDataUrl: SAMPLE_QR,
     })
 
-    await saveFriend(db, {
-      id: friendId,
+    const bobFriendId = await saveFriend(bDb, BOB_UID, {
+      name: 'Minh',
+    })
+
+    const aliceSnap = await getDocs(collection(aDb, 'users', ALICE_UID, 'friends'))
+    const bobSnap = await getDocs(collection(bDb, 'users', BOB_UID, 'friends'))
+    expect(aliceSnap.docs.map((d) => d.id)).toEqual([aliceFriendId])
+    expect(bobSnap.docs.map((d) => d.id)).toEqual([bobFriendId])
+
+    // Cập nhật xóa các trường optional rỗng trên ngăn riêng của Alice
+    await saveFriend(aDb, ALICE_UID, {
+      id: aliceFriendId,
       name: 'Sang (mới)',
       bankBin: '',
       bankShortName: '',
@@ -227,20 +240,64 @@ describe('Lớp dữ liệu Firestore (Emulator)', () => {
       momoQrDataUrl: '',
     })
 
-    const updated = await getDoc(doc(db, 'friends', friendId))
+    const updated = await getDoc(doc(aDb, 'users', ALICE_UID, 'friends', aliceFriendId))
     expect(updated.data()?.name).toBe('Sang (mới)')
     expect('bankBin' in updated.data()!).toBe(false)
     expect('momoQrDataUrl' in updated.data()!).toBe(false)
 
-    await deleteFriend(db, friendId)
-    expect((await getDoc(doc(db, 'friends', friendId))).exists()).toBe(false)
+    await deleteFriend(aDb, ALICE_UID, aliceFriendId)
+    expect((await getDoc(doc(aDb, 'users', ALICE_UID, 'friends', aliceFriendId))).exists()).toBe(
+      false,
+    )
+    // Danh bạ của Bob không bị ảnh hưởng
+    expect((await getDoc(doc(bDb, 'users', BOB_UID, 'friends', bobFriendId))).exists()).toBe(true)
+  })
+
+  it('truy vấn chuyến đi lọc theo where(ownerUid) chỉ trả về các chuyến của đúng người tạo', async () => {
+    const aDb = aliceDb()
+    const bDb = bobDb()
+
+    const aliceTripId = await createTrip(
+      aDb,
+      ALICE_UID,
+      {
+        name: 'Chuyến của Alice',
+        members: [
+          { id: 'sang', name: 'Sang', hasStaticQr: false },
+          { id: 'chung', name: 'Chung', hasStaticQr: false },
+        ],
+        allowGuestExpenses: false,
+        locked: false,
+      },
+      {},
+    )
+    await createTrip(
+      bDb,
+      BOB_UID,
+      {
+        name: 'Chuyến của Bob',
+        members: [
+          { id: 'minh', name: 'Minh', hasStaticQr: false },
+          { id: 'an', name: 'An', hasStaticQr: false },
+        ],
+        allowGuestExpenses: false,
+        locked: false,
+      },
+      {},
+    )
+
+    const aliceTrips = await getDocs(
+      query(collection(aDb, 'trips'), where('ownerUid', '==', ALICE_UID)),
+    )
+    expect(aliceTrips.docs.map((d) => d.id)).toEqual([aliceTripId])
+    expect(aliceTrips.docs[0].data().name).toBe('Chuyến của Alice')
   })
 
   it('deleteTripCascade xóa sạch trip cùng toàn bộ expenses, payments và memberQrs', async () => {
-    const db = adminDb()
+    const db = aliceDb()
     const tripId = await createTrip(
       db,
-      ADMIN_UID,
+      ALICE_UID,
       {
         name: 'Phú Quốc',
         members: [
@@ -277,114 +334,11 @@ describe('Lớp dữ liệu Firestore (Emulator)', () => {
     await deleteTripCascade(db, tripId)
 
     expect((await getDoc(doc(db, 'trips', tripId))).exists()).toBe(false)
-    // Sau khi trip cha bị xóa, tripExists(tripId) = false nên dùng withSecurityRulesDisabled để xác minh subcollection đã sạch
     await env.withSecurityRulesDisabled(async (ctx) => {
       const rawDb = ctx.firestore() as unknown as Firestore
       expect((await getDocs(collection(rawDb, 'trips', tripId, 'expenses'))).empty).toBe(true)
       expect((await getDocs(collection(rawDb, 'trips', tripId, 'payments'))).empty).toBe(true)
       expect((await getDocs(collection(rawDb, 'trips', tripId, 'memberQrs'))).empty).toBe(true)
     })
-  })
-
-  it('syncLegacyDataForAdmin gắn ownerUid bảo toàn updatedAt, mirror danh bạ khớp 1-1 và lũy đẳng khi chạy lại', async () => {
-    const oldCreatedAt = Timestamp.fromMillis(1700000000000)
-    const oldUpdatedAt = Timestamp.fromMillis(1700005000000)
-    const newerUpdatedAt = Timestamp.fromMillis(1700010000000)
-
-    await env.withSecurityRulesDisabled(async (ctx) => {
-      const rawDb = ctx.firestore() as unknown as Firestore
-      // Chuyến cũ chưa có ownerUid
-      await setDoc(doc(rawDb, 'trips', 'legacytrip'), {
-        name: 'Đà Lạt cũ',
-        members: [
-          { id: 'sang', name: 'Sang', hasStaticQr: false },
-          { id: 'chung', name: 'Chung', hasStaticQr: false },
-        ],
-        memberIds: ['sang', 'chung'],
-        allowGuestExpenses: false,
-        locked: false,
-        createdAt: oldCreatedAt,
-        updatedAt: oldUpdatedAt,
-      })
-      // Chuyến đã có ownerUid sẵn
-      await setDoc(doc(rawDb, 'trips', 'ownedtrip1'), {
-        ownerUid: ADMIN_UID,
-        name: 'Nha Trang mới',
-        members: [
-          { id: 'sang', name: 'Sang', hasStaticQr: false },
-          { id: 'chung', name: 'Chung', hasStaticQr: false },
-        ],
-        memberIds: ['sang', 'chung'],
-        allowGuestExpenses: false,
-        locked: false,
-        createdAt: oldCreatedAt,
-        updatedAt: newerUpdatedAt,
-      })
-      // Danh bạ gốc ở /friends
-      await setDoc(doc(rawDb, 'friends', 'sang'), {
-        name: 'Sang',
-        bankBin: '970436',
-        bankShortName: 'Vietcombank',
-        accountNo: '0123456789',
-        accountName: 'NGUYEN NGOC SANG',
-        momoQrDataUrl: SAMPLE_QR,
-        createdAt: oldCreatedAt,
-        updatedAt: oldUpdatedAt,
-      })
-      await setDoc(doc(rawDb, 'friends', 'chung'), {
-        name: 'Chung',
-        createdAt: oldCreatedAt,
-        updatedAt: newerUpdatedAt,
-      })
-      // Bản ghi rác ở ngăn mirror phải bị xóa khi chạy sync
-      await setDoc(doc(rawDb, 'users', ADMIN_UID, 'friends', 'ghost'), {
-        name: 'Ghost',
-        createdAt: oldCreatedAt,
-        updatedAt: oldUpdatedAt,
-      })
-    })
-
-    const db = adminDb()
-    const r1 = await syncLegacyDataForAdmin(db, ADMIN_UID)
-    expect(r1).toEqual({
-      tripsClaimed: 1,
-      friendsWritten: 2,
-      friendsRemoved: 1,
-      totalTrips: 2,
-      missingOwnerTripsCount: 0,
-      legacyFriendsCount: 2,
-      mirroredFriendsCount: 2,
-      friendsMatched: true,
-    })
-
-    // Kiểm tra chuyến cũ giữ nguyên updatedAt, không bị nhảy sang thời gian mới
-    const legacyTripSnap = await getDoc(doc(db, 'trips', 'legacytrip'))
-    expect(legacyTripSnap.data()?.ownerUid).toBe(ADMIN_UID)
-    expect(legacyTripSnap.data()?.updatedAt.toMillis()).toBe(oldUpdatedAt.toMillis())
-
-    const ownedTripSnap = await getDoc(doc(db, 'trips', 'ownedtrip1'))
-    expect(ownedTripSnap.data()?.updatedAt.toMillis()).toBe(newerUpdatedAt.toMillis())
-
-    // Kiểm tra bản sao mirror giữ nguyên Timestamp gốc và đã xóa bản ghi dư
-    const mirroredSang = await getDoc(doc(db, 'users', ADMIN_UID, 'friends', 'sang'))
-    expect(mirroredSang.data()?.createdAt.toMillis()).toBe(oldCreatedAt.toMillis())
-    expect(mirroredSang.data()?.updatedAt.toMillis()).toBe(oldUpdatedAt.toMillis())
-    expect(mirroredSang.data()?.momoQrDataUrl).toBe(SAMPLE_QR)
-    expect((await getDoc(doc(db, 'users', ADMIN_UID, 'friends', 'ghost'))).exists()).toBe(false)
-
-    // Xóa 1 bạn bè ở /friends gốc rồi chạy lại đồng bộ: mirror phải xóa theo và tripsClaimed == 0
-    await deleteDoc(doc(db, 'friends', 'chung'))
-    const r2 = await syncLegacyDataForAdmin(db, ADMIN_UID)
-    expect(r2).toEqual({
-      tripsClaimed: 0,
-      friendsWritten: 1,
-      friendsRemoved: 1,
-      totalTrips: 2,
-      missingOwnerTripsCount: 0,
-      legacyFriendsCount: 1,
-      mirroredFriendsCount: 1,
-      friendsMatched: true,
-    })
-    expect((await getDoc(doc(db, 'users', ADMIN_UID, 'friends', 'chung'))).exists()).toBe(false)
   })
 })

@@ -1,9 +1,8 @@
 /**
- * Màn hình danh sách chuyến đi của Admin (`/admin/trips`).
- * Hiển thị toàn bộ chuyến mới nhất trước, cho phép copy link chia sẻ, khóa sổ nhanh, vào danh bạ bạn bè và đăng xuất.
+ * Màn hình danh sách chuyến đi cá nhân (`/trips`).
+ * Hiển thị các chuyến đi do người dùng hiện tại tạo (mới nhất trước) kèm email tài khoản đang đăng nhập,
+ * cho phép copy link chia sẻ, khóa sổ nhanh, mở danh bạ bạn bè và đăng xuất an toàn khi còn dữ liệu chờ đồng bộ.
  */
-import { useState } from 'react'
-import { Link } from 'react-router-dom'
 import {
   AlertCircle,
   Calendar,
@@ -11,19 +10,29 @@ import {
   ExternalLink,
   LogOut,
   Plus,
-  RefreshCw,
   Users,
 } from 'lucide-react'
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { signOut, useAdmin } from '@/data/auth'
+import { signOut, useAuth, waitForPendingWritesWithTimeout } from '@/data/auth'
 import { db } from '@/data/firebase'
-import { type LegacySyncReport, syncLegacyDataForAdmin } from '@/data/migration'
 import { updateTrip, useTripList } from '@/data/trips'
 import type { Trip } from '@/data/types'
 import { formatDateVN } from '@/lib/date'
@@ -53,45 +62,20 @@ function formatTripDates(startDate?: string, endDate?: string): string | null {
 }
 
 /**
- * Trang quản lý danh sách các chuyến đi dành riêng cho Admin.
+ * Trang quản lý danh sách các chuyến đi thuộc sở hữu của người dùng đang đăng nhập.
  *
  * @returns Giao diện danh sách chuyến đi kèm nút tạo chuyến mới, danh bạ và thao tác nhanh
  */
 export function AdminTrips() {
-  const admin = useAdmin()
-  const { status, trips } = useTripList()
+  const auth = useAuth()
+  const ownerUid = auth.status === 'verified' ? auth.user.uid : ''
+  const tokenRevision = auth.status === 'verified' ? auth.tokenRevision : 0
+  const userEmail = auth.status === 'verified' ? auth.user.email : null
+
+  const { status, trips } = useTripList(ownerUid, tokenRevision)
   const [togglingTripId, setTogglingTripId] = useState<string | null>(null)
   const [isSigningOut, setIsSigningOut] = useState(false)
-  const [isSyncing, setIsSyncing] = useState(false)
-  const [syncReport, setSyncReport] = useState<LegacySyncReport | null>(null)
-  const [syncError, setSyncError] = useState<string | null>(null)
-
-  const missingOwnerCount = status === 'ok' ? trips.filter((t) => !t.ownerUid).length : null
-
-  /**
-   * Chạy đồng bộ dữ liệu cũ (gắn `ownerUid` cho chuyến đi và mirror danh bạ sang `users/{uid}/friends`)
-   * rồi lưu báo cáo hậu kiểm để Admin xác nhận trước khi nâng cấp sang PR-B.
-   */
-  async function handleSyncLegacyData() {
-    if (isSyncing || admin.status !== 'admin') return
-    setIsSyncing(true)
-    setSyncError(null)
-    try {
-      const report = await syncLegacyDataForAdmin(db, admin.uid)
-      setSyncReport(report)
-      if (report.missingOwnerTripsCount === 0 && report.friendsMatched) {
-        toast.success('Đã đồng bộ và hậu kiểm dữ liệu khớp 100%.')
-      } else {
-        toast.warning('Đã đồng bộ nhưng hậu kiểm vẫn còn sai lệch.')
-      }
-    } catch (error) {
-      logError('migration.syncLegacyData', error)
-      setSyncError('Không thể đồng bộ dữ liệu lúc này. Kiểm tra lại quyền Firestore Rules hoặc kết nối mạng.')
-      toast.error('Không thể đồng bộ dữ liệu lúc này.')
-    } finally {
-      setIsSyncing(false)
-    }
-  }
+  const [confirmSignOutOpen, setConfirmSignOutOpen] = useState(false)
 
   /**
    * Sao chép đường dẫn công khai `/t/<tripId>` vào clipboard để gửi vào nhóm chat.
@@ -144,11 +128,35 @@ export function AdminTrips() {
   }
 
   /**
-   * Đăng xuất tài khoản quản trị Google khỏi trình duyệt.
+   * Thực hiện đăng xuất sau khi đã kiểm tra xong hàng đợi ghi offline hoặc người dùng xác nhận bỏ qua.
    */
-  async function handleSignOut() {
+  async function performSignOut() {
     setIsSigningOut(true)
     try {
+      await signOut()
+      setConfirmSignOutOpen(false)
+      toast.success('Đã đăng xuất.')
+    } catch (error) {
+      logError('auth.signOut', error)
+      toast.error('Không thể đăng xuất lúc này. Vui lòng thử lại.')
+    } finally {
+      setIsSigningOut(false)
+    }
+  }
+
+  /**
+   * Chờ tối đa 2.5 giây cho hàng đợi ghi Firestore đồng bộ xong trước khi đăng xuất;
+   * nếu hết hạn vẫn còn dữ liệu chờ, bật hộp thoại xác nhận để tránh kẹt dữ liệu ngoại tuyến của tài khoản cũ (B7).
+   */
+  async function handleSignOutClick() {
+    if (isSigningOut) return
+    setIsSigningOut(true)
+    try {
+      const syncState = await waitForPendingWritesWithTimeout(db, 2500)
+      if (syncState === 'timed-out') {
+        setConfirmSignOutOpen(true)
+        return
+      }
       await signOut()
       toast.success('Đã đăng xuất.')
     } catch (error) {
@@ -162,10 +170,13 @@ export function AdminTrips() {
   return (
     <div className="flex flex-col gap-4 p-4 pb-8">
       <header className="flex items-center justify-between gap-2">
-        <h1 className="truncate text-lg font-semibold">Chuyến đi của tôi</h1>
+        <div className="min-w-0 flex-1">
+          <h1 className="truncate text-lg font-semibold">Chuyến đi của tôi</h1>
+          {userEmail && <p className="truncate text-xs text-muted-foreground">{userEmail}</p>}
+        </div>
         <div className="flex shrink-0 items-center gap-1">
           <Button asChild variant="outline" className="min-h-11">
-            <Link to="/admin/friends">
+            <Link to="/friends">
               <Users />
               Danh bạ
             </Link>
@@ -177,7 +188,7 @@ export function AdminTrips() {
             className="min-h-11 min-w-11"
             aria-label="Đăng xuất"
             disabled={isSigningOut}
-            onClick={() => void handleSignOut()}
+            onClick={() => void handleSignOutClick()}
           >
             <LogOut />
           </Button>
@@ -185,80 +196,11 @@ export function AdminTrips() {
       </header>
 
       <Button asChild className="min-h-11 w-full">
-        <Link to="/admin/trips/new">
+        <Link to="/trips/new">
           <Plus />
           Tạo chuyến đi mới
         </Link>
       </Button>
-
-      {admin.status === 'admin' && (
-        <Card size="sm">
-          <CardContent className="flex flex-col gap-3">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0 flex-1">
-                <h2 className="text-sm font-semibold">Đồng bộ dữ liệu đa người dùng</h2>
-                <p className="text-xs text-muted-foreground">
-                  {missingOwnerCount !== null
-                    ? `${missingOwnerCount} chuyến chưa gắn ownerUid`
-                    : 'Đang kiểm tra danh sách chuyến...'}
-                </p>
-              </div>
-              <Badge variant={missingOwnerCount === 0 ? 'secondary' : 'outline'}>
-                {missingOwnerCount === 0 ? 'Đủ chủ sở hữu' : 'Cần đồng bộ'}
-              </Badge>
-            </div>
-
-            <Button
-              type="button"
-              variant="outline"
-              className="min-h-11 w-full"
-              disabled={isSyncing}
-              onClick={() => void handleSyncLegacyData()}
-            >
-              <RefreshCw className={isSyncing ? 'animate-spin' : undefined} />
-              {isSyncing ? 'Đang đồng bộ...' : 'Đồng bộ chuyến đi & danh bạ'}
-            </Button>
-
-            {syncError && (
-              <Alert variant="destructive">
-                <AlertCircle />
-                <AlertTitle>Lỗi đồng bộ dữ liệu</AlertTitle>
-                <AlertDescription>{syncError}</AlertDescription>
-              </Alert>
-            )}
-
-            {syncReport && (
-              <Alert
-                variant={
-                  syncReport.missingOwnerTripsCount === 0 && syncReport.friendsMatched
-                    ? 'default'
-                    : 'destructive'
-                }
-              >
-                <AlertTitle>
-                  {syncReport.missingOwnerTripsCount === 0 && syncReport.friendsMatched
-                    ? 'Hậu kiểm đạt chuẩn'
-                    : 'Hậu kiểm phát hiện sai lệch'}
-                </AlertTitle>
-                <AlertDescription className="flex flex-col gap-1 text-xs">
-                  <span>
-                    Chuyến thiếu ownerUid: {syncReport.missingOwnerTripsCount} / {syncReport.totalTrips}
-                  </span>
-                  <span>
-                    Danh bạ (/friends ↔ users/uid/friends): {syncReport.legacyFriendsCount} ↔{' '}
-                    {syncReport.mirroredFriendsCount} (
-                    {syncReport.friendsMatched ? 'Đã khớp' : 'Lệch dữ liệu'})
-                  </span>
-                  <span className="text-muted-foreground">
-                    Lượt vừa chạy: gắn {syncReport.tripsClaimed} chuyến, ghi {syncReport.friendsWritten} bạn, dọn{' '}
-                    {syncReport.friendsRemoved} bản dư.
-                  </span>
-                </AlertDescription>
-              </Alert>
-            )}
-          </CardContent>
-        </Card>
-      )}
 
       {status === 'loading' && (
         <div className="flex flex-col gap-3" aria-busy="true">
@@ -273,7 +215,7 @@ export function AdminTrips() {
           <AlertCircle />
           <AlertTitle>Không tải được danh sách chuyến đi</AlertTitle>
           <AlertDescription>
-            Kiểm tra lại kết nối mạng hoặc quyền tài khoản admin rồi tải lại trang.
+            Kiểm tra lại kết nối mạng hoặc phiên đăng nhập rồi tải lại trang.
           </AlertDescription>
         </Alert>
       )}
@@ -285,7 +227,7 @@ export function AdminTrips() {
               Chưa có chuyến đi nào. Nhấn &ldquo;Tạo chuyến đi mới&rdquo; hoặc thêm bạn bè vào danh bạ trước để chọn nhanh thành viên.
             </p>
             <Button asChild variant="outline" className="min-h-11">
-              <Link to="/admin/friends">
+              <Link to="/friends">
                 <Users />
                 Mở danh bạ bạn bè
               </Link>
@@ -306,7 +248,7 @@ export function AdminTrips() {
                   <CardContent className="flex flex-col gap-3">
                     <div className="flex items-start justify-between gap-2">
                       <Link
-                        to={`/admin/trips/${trip.id}`}
+                        to={`/trips/${trip.id}`}
                         className="min-w-0 flex-1 hover:underline"
                       >
                         <h2 className="truncate text-base font-semibold">{trip.name}</h2>
@@ -369,6 +311,30 @@ export function AdminTrips() {
           })}
         </ul>
       )}
+
+      <AlertDialog open={confirmSignOutOpen} onOpenChange={setConfirmSignOutOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Còn thay đổi chưa đồng bộ lên máy chủ</AlertDialogTitle>
+            <AlertDialogDescription>
+              Thiết bị đang có thao tác ghi ngoại tuyến chưa gửi xong. Nếu đăng xuất ngay bây giờ, các thay đổi chờ gửi sẽ nằm lại hàng đợi cho tới khi bạn đăng nhập lại đúng tài khoản này.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="min-h-11" disabled={isSigningOut}>
+              Ở lại
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              className="min-h-11"
+              disabled={isSigningOut}
+              onClick={() => void performSignOut()}
+            >
+              {isSigningOut ? 'Đang đăng xuất...' : 'Vẫn đăng xuất'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }
