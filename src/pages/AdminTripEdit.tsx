@@ -31,6 +31,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
+import { useAdmin } from '@/data/auth'
 import { useExpenses } from '@/data/expenses'
 import { db } from '@/data/firebase'
 import { type FriendsState, useFriends } from '@/data/friends'
@@ -60,6 +61,8 @@ interface MemberChoice {
 
 /** Props của biểu mẫu con `TripEditorForm`. */
 interface TripEditorFormProps {
+  /** Mã UID của quản trị viên tạo chuyến (ghi vào `ownerUid` khi tạo mới). */
+  ownerUid: string
   /** Dữ liệu chuyến đi hiện tại nếu đang chỉnh sửa; `undefined` khi tạo mới. */
   initialTrip?: Trip
   /** Trạng thái và danh sách bạn bè từ danh bạ. */
@@ -74,10 +77,11 @@ interface TripEditorFormProps {
  * Biểu mẫu chỉnh sửa chi tiết chuyến đi; được gắn `key={trip.id}` hoặc `"new"`
  * để khởi tạo state trực tiếp từ `initialTrip` mà không cần đồng bộ qua `useEffect`.
  *
- * @param props - Thông tin chuyến hiện có, danh bạ bạn bè và dữ liệu phát sinh
+ * @param props - Thông tin chủ chuyến, chuyến hiện có, danh bạ bạn bè và dữ liệu phát sinh
  * @returns Giao diện biểu mẫu tạo/sửa và xóa chuyến đi
  */
 function TripEditorForm({
+  ownerUid,
   initialTrip,
   friendsState,
   expenses,
@@ -281,7 +285,7 @@ function TripEditorForm({
             qrs[member.id] = qr
           }
         }
-        const newTripId = await createTrip(db, tripInput, qrs)
+        const newTripId = await createTrip(db, ownerUid, tripInput, qrs)
         toast.success('Đã tạo chuyến đi mới.')
         navigate(`/admin/trips/${newTripId}`, { replace: true })
       } else {
@@ -638,6 +642,8 @@ export function AdminTripEdit() {
   const { tripId = '' } = useParams()
   const isEditing = Boolean(tripId)
 
+  const admin = useAdmin()
+  const ownerUid = admin.status === 'admin' ? admin.uid : ''
   const friendsState = useFriends()
   const tripState = useTrip(tripId)
   const expensesState = useExpenses(tripId)
@@ -685,6 +691,7 @@ export function AdminTripEdit() {
     return (
       <TripEditorForm
         key={tripState.trip.id}
+        ownerUid={ownerUid}
         initialTrip={tripState.trip}
         friendsState={friendsState}
         expenses={expensesState.expenses}
@@ -696,6 +703,7 @@ export function AdminTripEdit() {
   return (
     <TripEditorForm
       key="new"
+      ownerUid={ownerUid}
       friendsState={friendsState}
       expenses={[]}
       payments={[]}

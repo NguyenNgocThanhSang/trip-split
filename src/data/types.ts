@@ -51,6 +51,8 @@ export interface Member {
 
 /** Dữ liệu thô của document chuyến đi trong collection `trips/{tripId}`. */
 export interface TripDoc {
+  /** Mã UID chủ sở hữu chuyến đi (tùy chọn ở giai đoạn Bridge PR-A, bắt buộc từ PR-B). */
+  ownerUid?: string
   /** Tên chuyến đi (1..100 ký tự, vd: `"Đà Lạt 2026"`). */
   name: string
   /** Ngày bắt đầu chuyến đi dạng ISO `"YYYY-MM-DD"` (tùy chọn). */

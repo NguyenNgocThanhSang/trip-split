@@ -11,6 +11,7 @@ import {
   ExternalLink,
   LogOut,
   Plus,
+  RefreshCw,
   Users,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -20,8 +21,9 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { signOut } from '@/data/auth'
+import { signOut, useAdmin } from '@/data/auth'
 import { db } from '@/data/firebase'
+import { type LegacySyncReport, syncLegacyDataForAdmin } from '@/data/migration'
 import { updateTrip, useTripList } from '@/data/trips'
 import type { Trip } from '@/data/types'
 import { formatDateVN } from '@/lib/date'
@@ -56,9 +58,40 @@ function formatTripDates(startDate?: string, endDate?: string): string | null {
  * @returns Giao diện danh sách chuyến đi kèm nút tạo chuyến mới, danh bạ và thao tác nhanh
  */
 export function AdminTrips() {
+  const admin = useAdmin()
   const { status, trips } = useTripList()
   const [togglingTripId, setTogglingTripId] = useState<string | null>(null)
   const [isSigningOut, setIsSigningOut] = useState(false)
+  const [isSyncing, setIsSyncing] = useState(false)
+  const [syncReport, setSyncReport] = useState<LegacySyncReport | null>(null)
+  const [syncError, setSyncError] = useState<string | null>(null)
+
+  const missingOwnerCount = status === 'ok' ? trips.filter((t) => !t.ownerUid).length : null
+
+  /**
+   * Chạy đồng bộ dữ liệu cũ (gắn `ownerUid` cho chuyến đi và mirror danh bạ sang `users/{uid}/friends`)
+   * rồi lưu báo cáo hậu kiểm để Admin xác nhận trước khi nâng cấp sang PR-B.
+   */
+  async function handleSyncLegacyData() {
+    if (isSyncing || admin.status !== 'admin') return
+    setIsSyncing(true)
+    setSyncError(null)
+    try {
+      const report = await syncLegacyDataForAdmin(db, admin.uid)
+      setSyncReport(report)
+      if (report.missingOwnerTripsCount === 0 && report.friendsMatched) {
+        toast.success('Đã đồng bộ và hậu kiểm dữ liệu khớp 100%.')
+      } else {
+        toast.warning('Đã đồng bộ nhưng hậu kiểm vẫn còn sai lệch.')
+      }
+    } catch (error) {
+      logError('migration.syncLegacyData', error)
+      setSyncError('Không thể đồng bộ dữ liệu lúc này. Kiểm tra lại quyền Firestore Rules hoặc kết nối mạng.')
+      toast.error('Không thể đồng bộ dữ liệu lúc này.')
+    } finally {
+      setIsSyncing(false)
+    }
+  }
 
   /**
    * Sao chép đường dẫn công khai `/t/<tripId>` vào clipboard để gửi vào nhóm chat.
@@ -157,6 +190,75 @@ export function AdminTrips() {
           Tạo chuyến đi mới
         </Link>
       </Button>
+
+      {admin.status === 'admin' && (
+        <Card size="sm">
+          <CardContent className="flex flex-col gap-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <h2 className="text-sm font-semibold">Đồng bộ dữ liệu đa người dùng</h2>
+                <p className="text-xs text-muted-foreground">
+                  {missingOwnerCount !== null
+                    ? `${missingOwnerCount} chuyến chưa gắn ownerUid`
+                    : 'Đang kiểm tra danh sách chuyến...'}
+                </p>
+              </div>
+              <Badge variant={missingOwnerCount === 0 ? 'secondary' : 'outline'}>
+                {missingOwnerCount === 0 ? 'Đủ chủ sở hữu' : 'Cần đồng bộ'}
+              </Badge>
+            </div>
+
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11 w-full"
+              disabled={isSyncing}
+              onClick={() => void handleSyncLegacyData()}
+            >
+              <RefreshCw className={isSyncing ? 'animate-spin' : undefined} />
+              {isSyncing ? 'Đang đồng bộ...' : 'Đồng bộ chuyến đi & danh bạ'}
+            </Button>
+
+            {syncError && (
+              <Alert variant="destructive">
+                <AlertCircle />
+                <AlertTitle>Lỗi đồng bộ dữ liệu</AlertTitle>
+                <AlertDescription>{syncError}</AlertDescription>
+              </Alert>
+            )}
+
+            {syncReport && (
+              <Alert
+                variant={
+                  syncReport.missingOwnerTripsCount === 0 && syncReport.friendsMatched
+                    ? 'default'
+                    : 'destructive'
+                }
+              >
+                <AlertTitle>
+                  {syncReport.missingOwnerTripsCount === 0 && syncReport.friendsMatched
+                    ? 'Hậu kiểm đạt chuẩn'
+                    : 'Hậu kiểm phát hiện sai lệch'}
+                </AlertTitle>
+                <AlertDescription className="flex flex-col gap-1 text-xs">
+                  <span>
+                    Chuyến thiếu ownerUid: {syncReport.missingOwnerTripsCount} / {syncReport.totalTrips}
+                  </span>
+                  <span>
+                    Danh bạ (/friends ↔ users/uid/friends): {syncReport.legacyFriendsCount} ↔{' '}
+                    {syncReport.mirroredFriendsCount} (
+                    {syncReport.friendsMatched ? 'Đã khớp' : 'Lệch dữ liệu'})
+                  </span>
+                  <span className="text-muted-foreground">
+                    Lượt vừa chạy: gắn {syncReport.tripsClaimed} chuyến, ghi {syncReport.friendsWritten} bạn, dọn{' '}
+                    {syncReport.friendsRemoved} bản dư.
+                  </span>
+                </AlertDescription>
+              </Alert>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {status === 'loading' && (
         <div className="flex flex-col gap-3" aria-busy="true">

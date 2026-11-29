@@ -195,20 +195,29 @@ export function useTripList(): TripListState {
  * Tạo chuyến đi mới cùng ảnh QR MoMo tĩnh của các thành viên trong một `writeBatch` nguyên tử.
  *
  * @param firestore - Thực thể Firestore (truyền vào để test được trên Emulator)
+ * @param ownerUid - Firebase Auth UID của người tạo chuyến (ghi vào `ownerUid` ngay từ PR-A để không sinh chuyến mồ côi)
  * @param input - Thông tin chuyến đi và danh sách thành viên
  * @param qrs - Bản đồ `memberId -> dataUrl` cho những thành viên có ảnh QR MoMo tĩnh
  * @returns Mã `tripId` ngẫu nhiên 10 ký tự vừa tạo
+ * @throws {Error} Khi `ownerUid` rỗng hoặc không hợp lệ
  */
 export async function createTrip(
   firestore: Firestore,
+  ownerUid: string,
   input: TripInput,
   qrs: Record<string, string>,
 ): Promise<string> {
+  const trimmedOwnerUid = ownerUid.trim()
+  if (!trimmedOwnerUid) {
+    throw new Error('Thiếu mã người tạo chuyến đi (ownerUid).')
+  }
+
   const tripId = randomId(10)
   const members = input.members.map(sanitizeMember)
   const memberIds = members.map((m) => m.id)
 
   const tripData: Record<string, unknown> = {
+    ownerUid: trimmedOwnerUid,
     name: input.name.trim(),
     members,
     memberIds,
