@@ -810,7 +810,12 @@ function TripLoadedView({
         <footer className="mt-auto px-4 pt-2 pb-4 text-center text-xs text-muted-foreground">
           {inEmbeddedWebView ? (
             <div className="flex flex-col items-center gap-1">
-              <span>Bạn là người tạo chuyến này? Mở bằng Safari/Chrome để đăng nhập.</span>
+              <Link
+                to={`/login?next=${encodeURIComponent(`/t/${trip.id}`)}`}
+                className="inline-flex min-h-11 items-center underline-offset-4 hover:text-foreground hover:underline"
+              >
+                Bạn là người tạo chuyến này? Đăng nhập Email/Mật khẩu
+              </Link>
               <Button
                 type="button"
                 variant="link"

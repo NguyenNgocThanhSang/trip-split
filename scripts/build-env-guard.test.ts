@@ -10,7 +10,6 @@ const PROD_ENV = {
   VITE_FIREBASE_AUTH_DOMAIN: 'trip-split-4da89.firebaseapp.com',
   VITE_FIREBASE_PROJECT_ID: 'trip-split-4da89',
   VITE_FIREBASE_APP_ID: '1:123456789:web:abcdef',
-  VITE_ADMIN_UID: 'BdmGrQUlwkdSxvcPNpNG1qIdKCk1',
   VITE_USE_EMULATOR: 'false',
 }
 
@@ -35,16 +34,20 @@ describe('findProdEnvProblems', () => {
   })
 
   it('chặn và liệt kê từng biến bắt buộc đang trống hoặc chỉ có khoảng trắng', () => {
-    const problems = findProdEnvProblems({ ...PROD_ENV, VITE_FIREBASE_API_KEY: '  ', VITE_ADMIN_UID: '' })
+    const problems = findProdEnvProblems({
+      ...PROD_ENV,
+      VITE_FIREBASE_API_KEY: '  ',
+      VITE_FIREBASE_APP_ID: '',
+    })
     expect(problems).toEqual([
       expect.stringContaining('VITE_FIREBASE_API_KEY'),
-      expect.stringContaining('VITE_ADMIN_UID'),
+      expect.stringContaining('VITE_FIREBASE_APP_ID'),
     ])
   })
 
   it('báo đủ mọi lỗi khi build bằng cấu hình .env.local của emulator', () => {
     // Đúng tình huống bản preview hỏng ngày 2026-11-28: 4 biến Firebase trống + emulator bật
     const problems = findProdEnvProblems({ VITE_USE_EMULATOR: 'true' })
-    expect(problems).toHaveLength(6)
+    expect(problems).toHaveLength(5)
   })
 })

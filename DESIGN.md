@@ -17,7 +17,7 @@ Thay Google Sheet chia tiền đi chơi bằng web app mobile-first, **miễn ph
 | D3 | **UI: shadcn/ui + lucide-react + Tailwind** | Component sẵn (Drawer, Tabs, Toggle…), code nằm trong repo, nhẹ. |
 | D4 | **Thanh toán là sổ cái giao dịch** (`payments`: A→B số X, cho phép trả một phần) | Kế hoạch "ai trả ai" tính lại mỗi khi sổ đổi; tick trên kế hoạch sẽ lệch/mất. Payment trừ vào số dư → kế hoạch luôn tính trên phần còn nợ. |
 | D5 | **Trip ID ngẫu nhiên 10 ký tự** làm URL (`/t/k3x9p2qm7a`) + chặn `list` + `noindex` | Link = quyền truy cập; trang hiện STK ngân hàng → không được đoán ra, không bị index. |
-| D6 | **Admin = Firebase Auth Google Sign-In, 1 UID cố định trong rules** | PIN kiểm tra ở frontend thì bypass được. Google Sign-In một chạm, không phải nhớ mật khẩu, tự nhớ phiên. Khách không đăng nhập. |
+| D6 | **Đa chủ chuyến đi (Multi-Organizer): Google Sign-In + Email/Mật khẩu (`email_verified == true`)** | PIN kiểm tra ở frontend thì bypass được. Ai đăng nhập & xác thực email cũng tự sở hữu chuyến đi (`ownerUid`) và danh bạ riêng (`users/{uid}/friends`); khách mở `/t/<tripId>` không cần đăng nhập. Chi tiết: `docs/multi-user-auth-design.md`. |
 | D7 | **Danh bạ bạn bè trong MVP** | QR cần thông tin ngân hàng — nhập lại STK mỗi chuyến rất phiền. |
 | D8 | **Hosting: Cloudflare Workers Static Assets** (auto deploy từ GitHub qua Workers Builds) | Free, băng thông không giới hạn, không sleep. **Đã chốt** (chủ dự án muốn tìm hiểu Cloudflare). Ban đầu chọn Cloudflare Pages; dự án được tạo dưới dạng Worker nên chuyển sang `wrangler.jsonc` (xem `docs/DEPLOY.md`). Firebase chỉ dùng cho Firestore + Auth. |
 | D9 | **Tiền là số nguyên VND** (`int`), không bao giờ dùng float | VND không có đơn vị lẻ; chia phải khớp tổng tuyệt đối. |
@@ -31,7 +31,7 @@ Thay Google Sheet chia tiền đi chơi bằng web app mobile-first, **miễn ph
 | Dịch vụ | Gói | Giới hạn cần biết | Khi vượt |
 |---|---|---|---|
 | Cloud Firestore | Firebase Spark | 50.000 đọc · 20.000 ghi · 20.000 xóa / ngày; 1 GiB lưu trữ; 10 GiB/tháng tải ra | Bị chặn tới khi reset quota, không phát sinh phí |
-| Firebase Auth | Firebase Spark | Google Sign-In miễn phí (không bật SMS — SMS cần Blaze) | — |
+| Firebase Auth | Firebase Spark | Google Sign-In & Email/Password miễn phí (không bật SMS — SMS cần Blaze) | — |
 | Cloudflare Workers (Static Assets + Workers Builds) | Free | Request tới file tĩnh miễn phí, không giới hạn; build có hạn mức phút/tháng | Build bị chặn tới tháng sau |
 | `img.vietqr.io` | Miễn phí, không key | Không có SLA | Luôn có fallback copy STK (mục 8) |
 
@@ -56,8 +56,8 @@ Thay Google Sheet chia tiền đi chơi bằng web app mobile-first, **miễn ph
           │  offline cache)  img.vietqr.io  (ảnh QR động, free, không key)
           ▼
   Firebase (Spark)
-   ├─ Firestore  ← security rules = phân quyền
-   └─ Auth       ← Google Sign-In, chỉ 1 UID admin
+   ├─ Firestore  ← security rules = phân quyền (ownerUid + users/{uid}/friends)
+   └─ Auth       ← Google Sign-In & Email/Mật khẩu (bắt buộc email_verified)
 ```
 
 - **Không có server code.** Mọi tính toán (chia tiền, số dư, kế hoạch trả) chạy ở client từ dữ liệu thô, memoize bằng `useMemo` → không lưu kết quả tính sẵn, không bao giờ lệch.
@@ -101,18 +101,19 @@ trip-split/
 │  │  ├─ vietqr.ts           # buildVietQrUrl, toAscii
 │  │  ├─ reminder.ts         # buildGroupReminder, buildPersonalReminder
 │  │  ├─ id.ts               # randomId (crypto.getRandomValues)
+│  │  ├─ authUtils.ts        # sanitizeNextPath (?next=), isEmbeddedWebView (Zalo/Messenger)
 │  │  ├─ banks.ts            # danh sách ngân hàng tĩnh (BIN, code, tên ngắn)
 │  │  ├─ image.ts            # nén ảnh QR MoMo (Canvas → WebP/JPEG ≤ 70 KB → data URL) — không test unit
 │  │  └─ *.test.ts
 │  ├─ data/
 │  │  ├─ firebase.ts         # initializeApp, Firestore (offline cache), Auth, kết nối emulator
 │  │  ├─ types.ts            # kiểu document Firestore (mục 6)
-│  │  ├─ trips.ts            # useTrip, useTripList, createTrip, updateTrip, deleteTrip
+│  │  ├─ trips.ts            # useTrip, useTripList(ownerUid), createTrip, updateTrip, deleteTrip
 │  │  ├─ expenses.ts         # useExpenses, addExpense, updateExpense, deleteExpense
 │  │  ├─ payments.ts         # usePayments, addPayment, deletePayment
 │  │  ├─ memberQrs.ts        # getMemberQr, setMemberQr
-│  │  ├─ friends.ts          # useFriends, CRUD
-│  │  └─ auth.ts             # useAdmin, signInWithGoogle, signOut
+│  │  ├─ friends.ts          # useFriends(ownerUid), CRUD tại users/{uid}/friends
+│  │  └─ auth.ts             # useAuth (onIdTokenChanged + JWT claims), Google + Email/Password + email verify, signOut
 │  ├─ hooks/
 │  │  ├─ useMe.ts            # "Bạn là ai" (localStorage theo tripId)
 │  │  ├─ useOnlineStatus.ts
@@ -120,10 +121,10 @@ trip-split/
 │  ├─ pages/
 │  │  ├─ HomePage.tsx        # /
 │  │  ├─ TripPage.tsx        # /t/:tripId
-│  │  ├─ AdminLogin.tsx      # /admin
-│  │  ├─ AdminTrips.tsx      # /admin/trips
-│  │  ├─ AdminTripEdit.tsx   # /admin/trips/new, /admin/trips/:tripId
-│  │  ├─ AdminFriends.tsx    # /admin/friends
+│  │  ├─ AdminLogin.tsx      # /login
+│  │  ├─ AdminTrips.tsx      # /trips
+│  │  ├─ AdminTripEdit.tsx   # /trips/new, /trips/:tripId
+│  │  ├─ AdminFriends.tsx    # /friends
 │  │  └─ NotFound.tsx
 │  ├─ components/
 │  │  ├─ ui/                 # shadcn (sinh bởi CLI)
@@ -163,7 +164,7 @@ trip-split/
 // src/data/types.ts
 type VND = number; // luôn là số nguyên
 
-interface Friend {                 // friends/{friendId} — CHỈ admin
+interface Friend {                 // users/{uid}/friends/{friendId} — CHỈ chủ sở hữu `uid` đã xác thực email
   name: string;                    // 1..40
   bankBin?: string;                // 6 số NAPAS, vd "970436" (VCB)
   bankShortName?: string;          // "Vietcombank"
@@ -181,6 +182,7 @@ interface Member {                 // bản sao lúc thêm vào chuyến (không
 }
 
 interface Trip {                   // trips/{tripId}, tripId = randomId(10)
+  ownerUid: string;                // UID chủ chuyến đi (bắt buộc, bất biến)
   name: string;                    // 1..100, "Đà Lạt 2026"
   startDate?: string;              // "2026-12-20"
   endDate?: string;
@@ -233,20 +235,20 @@ interface MemberQr {               // trips/{tripId}/memberQrs/{memberId} — �
 
 ### 7.1 Ma trận quyền
 
-| Hành động | Khách (có link) | Admin |
+| Hành động | Khách / Người dùng khác (có link) | Chủ chuyến đi (`ownerUid`, `email_verified == true`) |
 |---|---|---|
 | Xem 1 chuyến, chi tiêu, thanh toán, QR MoMo | ✅ | ✅ |
-| Liệt kê tất cả chuyến | ❌ | ✅ |
-| Sửa chuyến (thành viên, STK, cài đặt), tải ảnh QR MoMo | ❌ *(chống tráo STK/QR)* | ✅ |
+| Liệt kê chuyến đi của mình (`where('ownerUid', '==', uid)`) | ❌ | ✅ *(chỉ chuyến do mình sở hữu)* |
+| Tạo / sửa / xóa chuyến, tải ảnh QR MoMo | ❌ *(chống tráo STK/QR)* | ✅ *(chỉ chuyến của mình)* |
 | Thêm chi tiêu | khi `allowGuestExpenses && !locked`, `createdBy == 'guest'` | ✅ |
 | Sửa/xóa chi tiêu | chỉ khoản `createdBy == 'guest'`, khi `allowGuestExpenses && !locked` | ✅ mọi khoản |
 | Ghi "Tôi đã chuyển" | khi `!locked`, `markedBy == 'guest'` | ✅ |
 | Hoàn tác thanh toán | chỉ bản ghi `markedBy == 'guest'`, khi `!locked` | ✅ |
-| Danh bạ bạn bè | ❌ | ✅ |
+| Danh bạ bạn bè (`users/{uid}/friends`) | ❌ | ✅ *(chỉ ngăn của chính mình)* |
 
-Mô hình tin cậy: khách không đăng nhập nên **ai có link đều có thể ghi thay người khác** — chấp nhận được với nhóm bạn thân. Rules chặn: ghi khi đã khóa, sai schema, tráo STK/QR, sửa khoản của admin, liệt kê chuyến, đọc danh bạ.
+Mô hình tin cậy: khách không đăng nhập nên **ai có link đều có thể ghi thay người khác** — chấp nhận được với nhóm bạn thân. Rules chặn: tài khoản chưa xác thực email (`email_verified != true`), truy cập chéo chuyến/danh bạ của người dùng khác, ghi khi đã khóa, sai schema, tráo STK/QR, sửa khoản của chủ chuyến (`'admin'`), liệt kê chuyến không lọc `ownerUid`.
 
-### 7.2 `firestore.rules`
+### 7.2 `firestore.rules` (Multi-Organizer Rules)
 
 ```
 rules_version = '2';
@@ -254,8 +256,11 @@ service cloud.firestore {
   match /databases/{db}/documents {
 
     // ---------- helpers ----------
-    function isAdmin() {
-      return request.auth != null && request.auth.uid == 'REPLACE_WITH_ADMIN_UID';
+    function isVerifiedUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+    function isTripOwner(t) {
+      return isVerifiedUser() && t.get('ownerUid', null) == request.auth.uid;
     }
     function tripPath(tripId) { return /databases/$(db)/documents/trips/$(tripId); }
     function tripExists(tripId) { return exists(tripPath(tripId)); }
@@ -273,10 +278,11 @@ service cloud.firestore {
 
     // ---------- validators ----------
     function validTrip(d) {
-      return d.keys().hasOnly(['name','startDate','endDate','members','memberIds',
+      return d.keys().hasOnly(['ownerUid','name','startDate','endDate','members','memberIds',
                                'allowGuestExpenses','locked','createdAt','updatedAt'])
-        && d.keys().hasAll(['name','members','memberIds','allowGuestExpenses','locked',
+        && d.keys().hasAll(['ownerUid','name','members','memberIds','allowGuestExpenses','locked',
                             'createdAt','updatedAt'])
+        && isText(d.ownerUid, 128)
         && isText(d.name, 100)
         && (!('startDate' in d) || isDate(d.startDate))
         && (!('endDate' in d) || isDate(d.endDate))
@@ -325,25 +331,29 @@ service cloud.firestore {
     }
 
     // ---------- collections ----------
-    match /friends/{friendId} {
-      allow read, delete: if isAdmin();
-      allow create: if isAdmin() && validFriend(request.resource.data)
+    match /users/{uid}/friends/{friendId} {
+      allow read, delete: if isVerifiedUser() && request.auth.uid == uid;
+      allow create: if isVerifiedUser() && request.auth.uid == uid
+        && validFriend(request.resource.data)
         && request.resource.data.createdAt == request.time;
-      allow update: if isAdmin() && validFriend(request.resource.data)
+      allow update: if isVerifiedUser() && request.auth.uid == uid
+        && validFriend(request.resource.data)
         && request.resource.data.createdAt == resource.data.createdAt;
     }
 
     match /trips/{tripId} {
       allow get: if true;
-      allow list: if isAdmin();
-      allow create: if isAdmin()
+      allow list: if isVerifiedUser() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser()
         && tripId.matches('^[a-z0-9]{10}$')
         && validTrip(request.resource.data)
+        && request.resource.data.ownerUid == request.auth.uid
         && request.resource.data.createdAt == request.time;
-      allow update: if isAdmin()
+      allow update: if isTripOwner(resource.data)
         && validTrip(request.resource.data)
+        && request.resource.data.ownerUid == resource.data.ownerUid
         && request.resource.data.createdAt == resource.data.createdAt;
-      allow delete: if isAdmin();
+      allow delete: if isTripOwner(resource.data);
 
       match /expenses/{expenseId} {
         allow read: if tripExists(tripId);
@@ -351,7 +361,7 @@ service cloud.firestore {
         allow create: if tripExists(tripId)
           && validExpense(request.resource.data, trip(tripId))
           && request.resource.data.createdAt == request.time
-          && ( (isAdmin() && request.resource.data.createdBy == 'admin')
+          && ( (isTripOwner(trip(tripId)) && request.resource.data.createdBy == 'admin')
             || (trip(tripId).allowGuestExpenses && !trip(tripId).locked
                 && request.resource.data.createdBy == 'guest') );
 
@@ -359,13 +369,14 @@ service cloud.firestore {
           && validExpense(request.resource.data, trip(tripId))
           && request.resource.data.createdAt == resource.data.createdAt
           && request.resource.data.createdBy == resource.data.createdBy
-          && ( isAdmin()
+          && ( isTripOwner(trip(tripId))
             || (trip(tripId).allowGuestExpenses && !trip(tripId).locked
                 && resource.data.createdBy == 'guest') );
 
-        allow delete: if isAdmin()
-          || (tripExists(tripId) && trip(tripId).allowGuestExpenses && !trip(tripId).locked
-              && resource.data.createdBy == 'guest');
+        allow delete: if tripExists(tripId)
+          && ( isTripOwner(trip(tripId))
+            || (trip(tripId).allowGuestExpenses && !trip(tripId).locked
+                && resource.data.createdBy == 'guest') );
       }
 
       match /payments/{paymentId} {
@@ -373,23 +384,25 @@ service cloud.firestore {
 
         allow create: if tripExists(tripId)
           && validPayment(request.resource.data, trip(tripId))
-          && ( (isAdmin() && request.resource.data.markedBy == 'admin')
+          && ( (isTripOwner(trip(tripId)) && request.resource.data.markedBy == 'admin')
             || (!trip(tripId).locked && request.resource.data.markedBy == 'guest') );
 
         allow update: if false;   // muốn sửa thì xóa rồi tạo lại
 
-        allow delete: if isAdmin()
-          || (tripExists(tripId) && !trip(tripId).locked && resource.data.markedBy == 'guest');
+        allow delete: if tripExists(tripId)
+          && ( isTripOwner(trip(tripId))
+            || (!trip(tripId).locked && resource.data.markedBy == 'guest') );
       }
 
       match /memberQrs/{memberId} {
         allow read: if tripExists(tripId);
-        allow create, update: if isAdmin() && existsAfter(tripPath(tripId))
+        allow create, update: if existsAfter(tripPath(tripId))
+          && isTripOwner(getAfter(tripPath(tripId)).data)
           && memberId in getAfter(tripPath(tripId)).data.memberIds
           && exactKeys(request.resource.data, ['dataUrl','updatedAt'])
           && isQrDataUrl(request.resource.data.dataUrl)
           && request.resource.data.updatedAt == request.time;
-        allow delete: if isAdmin();
+        allow delete: if tripExists(tripId) && isTripOwner(trip(tripId));
       }
     }
 
@@ -399,8 +412,6 @@ service cloud.firestore {
   }
 }
 ```
-
-Rules này **chưa được chạy thử** — phải qua bộ test ở mục 12 trước khi deploy.
 
 ### 7.3 Chống lộ link & thông tin ngân hàng
 - Chặn `list` trên `trips`; ID 10 ký tự ngẫu nhiên (~31^10 ≈ 8×10^14 tổ hợp).
@@ -416,10 +427,11 @@ Rules này **chưa được chạy thử** — phải qua bộ test ở mục 12
 - Khách không có quyền ghi nào lên `trips/{id}` (chứa STK) và `memberQrs` → không tráo được thông tin nhận tiền.
 
 ### 7.4 Thiết lập Auth
-1. Authentication → Sign-in method → bật **Google**.
-2. Authentication → Settings → **Authorized domains**: thêm domain Cloudflare Workers (`trip-split.<account>.workers.dev`, domain preview nếu cần đăng nhập admin trên preview, và domain riêng nếu có). Thiếu bước này đăng nhập sẽ lỗi `auth/unauthorized-domain`.
-3. Dùng **`signInWithPopup`**, không dùng `signInWithRedirect`: app không host trên Firebase Hosting nên redirect dễ hỏng trên trình duyệt chặn cookie bên thứ ba (Safari, Chrome mới).
-4. Đăng nhập lần đầu bằng tài khoản Google của chủ dự án → lấy UID trong Authentication → Users → dán vào `REPLACE_WITH_ADMIN_UID` → deploy rules. Người khác có đăng nhập Google được cũng không có quyền gì, vì rules so UID.
+1. Authentication → Sign-in method → bật **Google** và **Email/Password**.
+2. Authentication → Templates → Template language → chọn **Tiếng Việt (`vi`)** cho email xác thực và đặt lại mật khẩu.
+3. Authentication → Settings → **Authorized domains**: chỉ thêm `localhost` và domain Cloudflare Workers thật (`trip-split.nguyensang2032003.workers.dev`). Firebase Auth **không hỗ trợ wildcard `*.workers.dev`**, nên URL preview của từng PR chỉ kiểm thử được đăng nhập **Email/Mật khẩu** (client tự fallback bỏ `actionCodeSettings` nếu gặp `auth/unauthorized-continue-uri`).
+4. Dùng **`signInWithPopup`** cho Google, không dùng `signInWithRedirect`: app không host trên Firebase Hosting nên redirect dễ hỏng trên trình duyệt chặn cookie bên thứ ba (Safari, Chrome mới).
+5. Phân quyền hoàn toàn dựa vào JWT `claims.email_verified == true` và `ownerUid == request.auth.uid` / `users/{uid}/friends` trong `firestore.rules` (không còn UID admin cứng).
 
 ---
 
@@ -541,15 +553,16 @@ Nhắc riêng từng người:
 
 | Route | Ai | Nội dung |
 |---|---|---|
-| `/` | mọi người | Lời chào ngắn + nút "Đăng nhập admin" (đã đăng nhập → `/admin/trips`) |
+| `/` | mọi người | Lời chào ngắn + nút "Đăng nhập / Tạo chuyến đi" (đã xác thực → `/trips`) |
 | `/t/:tripId` | mọi người | Trang chuyến đi; `?pay=` mở thẳng QR |
-| `/admin` | — | Nút "Đăng nhập bằng Google"; sai tài khoản → báo "Tài khoản này không có quyền admin" |
-| `/admin/trips` | admin | Danh sách chuyến (mới nhất trước), nút "Tạo chuyến", copy link, khóa/mở khóa nhanh |
-| `/admin/trips/new`, `/admin/trips/:tripId` | admin | Tên, ngày, tick thành viên từ danh bạ, "Cập nhật từ danh bạ", switch "Cho phép nhóm nhập", switch "Khóa sổ", copy link, xóa chuyến (confirm) |
-| `/admin/friends` | admin | CRUD danh bạ: tên, chọn ngân hàng (Command search), STK, chủ TK, tải ảnh QR MoMo (nén bằng `image.ts`) |
+| `/login` | mọi người | Tabs Đăng nhập / Đăng ký (Email + Mật khẩu), Quên mật khẩu, Tiếp tục với Google (trong WebView Zalo/Messenger giữ Email/Mật khẩu và thay nút Google bằng hướng dẫn mở Safari/Chrome), màn chờ xác thực email |
+| `/trips` | chủ chuyến | Danh sách chuyến của tài khoản (`where('ownerUid', '==', uid)`, mới nhất trước), nút "Tạo chuyến", copy link, khóa/mở khóa nhanh, đăng xuất |
+| `/trips/new`, `/trips/:tripId` | chủ chuyến | Tên, ngày, tick thành viên từ danh bạ riêng, "Cập nhật từ danh bạ", switch "Cho phép nhóm nhập", switch "Khóa sổ", copy link, xóa chuyến (confirm); chặn sửa nếu không phải `ownerUid` |
+| `/friends` | chủ chuyến | CRUD danh bạ riêng (`users/{uid}/friends`): tên, chọn ngân hàng (Command search), STK, chủ TK, tải ảnh QR MoMo (nén bằng `image.ts`) |
+| `/admin`, `/admin/*` | tương thích cũ | `<LegacyAdminRedirect />` chuyển `/admin` → `/login` và `/admin/...` → `/...` giữ nguyên `?search` |
 | `*` | — | 404 |
 
-Admin đã đăng nhập khi mở `/t/:tripId` thấy thêm menu `⋮`: sửa chuyến, bật/tắt khách nhập, khóa sổ, sửa/xóa mọi khoản.
+Chủ chuyến đã xác thực khi mở `/t/:tripId` của chính mình thấy thêm menu `⋮`: sửa chuyến, bật/tắt khách nhập, khóa sổ, sửa/xóa mọi khoản. Nếu mở chuyến của người khác, UI ẩn menu `⋮` và chạy như thành viên khách bình thường.
 
 ### Trang chuyến đi `/t/:tripId` (mobile-first, thao tác một tay)
 - **Header**: tên chuyến, ngày, tổng chi; badge `🔒 Đã khóa sổ` / `✏️ Cả nhóm cùng nhập`; nút Copy link, Nhắc nợ, đổi "Bạn là ai".
@@ -584,7 +597,6 @@ VITE_FIREBASE_API_KEY=
 VITE_FIREBASE_AUTH_DOMAIN=
 VITE_FIREBASE_PROJECT_ID=
 VITE_FIREBASE_APP_ID=
-VITE_ADMIN_UID=            # chỉ để UI ẩn/hiện nút admin; quyền thật nằm ở rules
 VITE_USE_EMULATOR=true
 ```
 - Firebase web config **không phải bí mật** (bảo mật nằm ở rules); vẫn để qua env cho gọn. Trên Cloudflare khai báo cùng các biến ở Worker → Settings → **Build** → Variables (biến lúc build, không phải biến runtime); `VITE_USE_EMULATOR` để trống hoặc `false`. Build trên máy dùng `.env.production.local`. `vite build` tự dừng nếu cấu hình trỏ vào emulator/`demo-*` (`scripts/build-env-guard.ts`).
@@ -626,14 +638,15 @@ VITE_USE_EMULATOR=true
 - `toAscii`, cắt nội dung ≤ 50 ký tự, tin nhắc nợ chứa tên chuyến, danh sách và link.
 
 ### 12.2 Rules (`npm run test:rules`)
-1. Khách `get` trip ✅; `list` trips ❌.
-2. Khách sửa trip (đổi STK, bật `allowGuestExpenses`, mở `locked`) ❌; khách ghi `memberQrs` ❌; khách đọc/ghi `friends` ❌.
-3. Khách thêm chi khi `allowGuestExpenses=false` ❌; `true` + `createdBy='guest'` ✅; giả `createdBy='admin'` ❌; `payerId` hoặc `participantIds` ngoài `memberIds` ❌; khi `locked` ❌.
-4. Khách sửa/xóa khoản `createdBy='admin'` ❌ (kể cả khi bật cho phép nhập); khách đổi `createdBy` khi sửa ❌.
-5. Payment: khách tạo khi chưa khóa ✅, khi khóa ❌; `fromId == toId` ❌; khách xóa payment `markedBy='admin'` ❌; update ❌.
-6. Schema: `name` > 100 ký tự, `amount` âm / float, field lạ, `fixedAmounts` có key ngoài `participantIds`, `createdAt` giả ❌.
-7. Admin làm được hết với dữ liệu hợp lệ; vẫn bị chặn khi sai schema hoặc đổi `createdAt`.
-8. Đường dẫn ngoài các collection trên ❌.
+1. Khách `get` trip ✅; `list` trips không có `where('ownerUid', '==', uid)` hoặc `where` sang UID người khác ❌; chủ chuyến `list` với `where('ownerUid', '==', uid)` ✅.
+2. Tài khoản chưa xác thực email (`email_verified == false`) bị chặn tạo/sửa/xóa/list `trips` và đọc/ghi `users/{uid}/friends` ❌.
+3. Cách ly chéo Alice ↔ Bob: người dùng này không thể sửa/xóa chuyến, ghi/xóa `memberQrs`, tạo khoản `'admin'` hoặc đọc/ghi/xóa `users/{otherUid}/friends` của người kia ❌; collection `/friends` gốc bị chặn ❌.
+4. Khách sửa trip (đổi STK, bật `allowGuestExpenses`, mở `locked`) ❌; khách ghi `memberQrs` ❌; chủ chuyến không thể đổi hoặc xóa `ownerUid` sau khi tạo ❌.
+5. Khách thêm chi khi `allowGuestExpenses=false` ❌; `true` + `createdBy='guest'` ✅; giả `createdBy='admin'` ❌; `payerId` hoặc `participantIds` ngoài `memberIds` ❌; khi `locked` ❌.
+6. Khách sửa/xóa khoản `createdBy='admin'` ❌ (kể cả khi bật cho phép nhập); khách đổi `createdBy` khi sửa ❌.
+7. Payment: khách tạo khi chưa khóa ✅, khi khóa ❌; `fromId == toId` ❌; khách xóa payment `markedBy='admin'` ❌; update ❌.
+8. Schema: `name` > 100 ký tự, `amount` âm / float, field lạ, `fixedAmounts` có key ngoài `participantIds`, `createdAt` giả ❌.
+9. Đường dẫn ngoài các collection trên ❌.
 
 ### 12.3 Thủ công
 - Chạy dev + emulator; tạo chuyến bằng admin; mở `/t/<id>` trong tab ẩn danh trên điện thoại (cùng Wi-Fi, `vite --host`).

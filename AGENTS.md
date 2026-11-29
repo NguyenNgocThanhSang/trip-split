@@ -20,6 +20,7 @@ Deploy & CI/CD: see **`docs/DEPLOY.md`** (environments, env vars, manual deploy 
 
 Documents:
 - **`DESIGN.md` — the agreed design and the source of truth for implementation** (decisions, data model, security rules, split/settlement logic, screens, build order, tests). Follow it unless the user changes a decision; when a decision changes, update `DESIGN.md` too.
+- `docs/multi-user-auth-design.md` — Multi-Organizer Auth transition spec (v3), detailing `ownerUid` trip isolation, `users/{uid}/friends`, Email/Password verification lifecycle, and 3-PR rollout.
 - `IDEA.md` — the original product spec (Vietnamese). Where it conflicts with `DESIGN.md`, `DESIGN.md` wins.
 - `DESIGN.agy.md` — an alternative design written by Antigravity for comparison. Its improvements are already merged into `DESIGN.md`; reference only, do not implement from it.
 
@@ -57,8 +58,8 @@ Every file you write or change must be fully documented. Write comments and docs
 
 ## Access model
 
-- **Admin (single owner)**: Firebase Auth **Google Sign-In**; `firestore.rules` grants admin rights only to one hard-coded UID. No PIN (a client-side PIN can be bypassed). Creates/edits/deletes trips, manages the friend directory and bank accounts, locks trips, toggles per-trip "group can add expenses".
-- **Guests (no login)**: open a trip via its link `/t/<10-char random id>` (unguessable, because the page shows bank account numbers). Can view expenses, their own summary, the settlement plan, scan QR, and mark "I've paid". Can add expenses only when the admin enabled it, and may only edit/delete expenses and payments created by guests. Guests can never edit trip data (members, bank info) or list trips.
+- **Organizers (Multi-Organizer)**: Firebase Auth **Google Sign-In** and **Email + Password** (with mandatory `email_verified == true` claim enforced in `firestore.rules`). Any verified user can create/edit/delete their own trips (`trips/{tripId}` with immutable `ownerUid == request.auth.uid`), manage their own private friend directory (`users/{uid}/friends/{friendId}`), lock trips, and toggle per-trip "group can add expenses". No PIN (client-side PINs can be bypassed).
+- **Guests (no login)**: open a trip via its link `/t/<10-char random id>` (unguessable, because the page shows bank account numbers). Can view expenses, their own summary, the settlement plan, scan QR, and mark "I've paid". Can add expenses only when the trip owner enabled it (`allowGuestExpenses && !locked`), and may only edit/delete expenses (`createdBy == 'guest'`) and payments (`markedBy == 'guest'`). Guests can never edit trip data (members, bank info) or list trips.
 - The trip ID is effectively the access token, so **security rules are the only authorization layer** — every new read/write path needs a rule and a rules test.
 
 ## Core domain logic

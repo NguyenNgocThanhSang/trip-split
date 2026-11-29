@@ -30,6 +30,7 @@ Hai phần đầu deploy độc lập, nên phải tự lo thứ tự (mục 4).
 | Cấu hình | `.env.local` | Biến build trên Cloudflare | Biến build trên Cloudflare |
 
 - ⚠️ **Preview đọc/ghi dữ liệu thật**: thử xóa trên preview là xóa thật. Thử bằng chuyến test riêng.
+- ⚠️ **Giới hạn đăng nhập trên Preview PR**: Firebase Auth **Authorized domains không hỗ trợ wildcard `*.workers.dev`**, nên chỉ khai báo `localhost` và domain production (`trip-split.nguyensang2032003.workers.dev`). Trên URL preview của PR (`<hash>-trip-split...workers.dev`), chỉ kiểm thử được đăng nhập **Email/Mật khẩu**; nút Google Popup sẽ trả về `auth/unauthorized-domain`.
 - Rules chỉ có **một bản** cho cả preview và prod → không thể thử rules mới trên preview mà giữ rules cũ cho prod.
 
 ## 3. Biến môi trường
@@ -43,11 +44,11 @@ Vite nhúng giá trị `VITE_*` vào JS **lúc build**, nên chúng phải có �
 | Cloudflare → Worker → **Settings → Build → Variables and secrets** | Build trên Cloudflare (prod + preview) | — |
 | `.env.example` | Mẫu | Có |
 
-6 biến: `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`,
-`VITE_ADMIN_UID`, `VITE_USE_EMULATOR`. Đây là cấu hình web công khai, không phải secret.
+5 biến: `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`,
+`VITE_USE_EMULATOR`. Đây là cấu hình web công khai, không phải secret. *(Nếu đang trong cửa sổ rollback về các bản trước PR-C, có thể tạm giữ `VITE_ADMIN_UID` trên Cloudflare mà không ảnh hưởng tới app mới.)*
 
 **Chặn build sai cấu hình** (`scripts/build-env-guard.ts`): `vite build` dừng với lỗi tiếng Việt nếu
-`VITE_USE_EMULATOR=true`, thiếu biến bắt buộc, hoặc project là `demo-*`. `npm run dev` không bị ảnh hưởng.
+`VITE_USE_EMULATOR=true`, thiếu 1 trong 4 biến Firebase bắt buộc, hoặc project là `demo-*`. `npm run dev` không bị ảnh hưởng.
 Chỉ đặt `SKIP_ENV_GUARD=1` khi cố ý build bằng cấu hình giả (CI làm vậy để kiểm tra code biên dịch được).
 
 ## 4. Checklist deploy thủ công
@@ -60,13 +61,13 @@ Chỉ đặt `SKIP_ENV_GUARD=1` khi cố ý build bằng cấu hình giả (CI l
    - frontend cũ + rules mới → thường **ít hại hơn**.
 
    ⇒ Thường **deploy rules trước** (`npm run deploy:rules` từ nhánh của PR), rồi mới merge.
-3. **PR cần cài đặt trên Firebase Console?** (bật provider Auth, thêm Authorized domain…) → làm trước khi merge.
-4. Thử bản preview trong comment của PR (tab ẩn danh, chuyến test riêng).
+3. **PR cần cài đặt trên Firebase Console?** (bật provider **Google** và **Email/Password**, đặt *Authentication → Templates → Template language* sang **Tiếng Việt (`vi`)**, thêm domain production vào **Authorized domains** — không thêm `*.workers.dev`) → làm trước khi merge.
+4. Thử bản preview trong comment của PR (tab ẩn danh, chuyến test riêng; kiểm thử đăng nhập **Email/Mật khẩu** trên preview).
 
 ### Merge & sau khi merge
 5. Merge PR → Cloudflare → Worker `trip-split` → **Deployments**: chờ bản mới báo thành công (~1–2 phút).
 6. Mở production bằng tab ẩn danh, thử luồng chính: mở `/t/<tripId>`, xem tổng kết, thêm khoản chi (nếu bật),
-   bấm "Đã chuyển", đăng nhập admin.
+   bấm "Đã chuyển", đăng nhập tại `/login` bằng Google hoặc Email/Mật khẩu để vào `/trips`.
 7. Firebase Console → Firestore → **Rules**: thời điểm publish khớp lần deploy gần nhất.
 
 ### Rollback khi có sự cố
