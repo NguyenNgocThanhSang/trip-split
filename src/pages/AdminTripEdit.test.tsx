@@ -7,6 +7,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useAdmin } from '@/data/auth'
 import { useExpenses } from '@/data/expenses'
 import { useFriends } from '@/data/friends'
 import { usePayments } from '@/data/payments'
@@ -16,6 +17,10 @@ import { AdminTripEdit } from './AdminTripEdit'
 
 vi.mock('@/data/firebase', () => ({
   db: {},
+}))
+
+vi.mock('@/data/auth', () => ({
+  useAdmin: vi.fn(),
 }))
 
 vi.mock('@/data/friends', () => ({
@@ -41,6 +46,7 @@ vi.mock('@/data/trips', async () => {
   }
 })
 
+const mockUseAdmin = vi.mocked(useAdmin)
 const mockUseFriends = vi.mocked(useFriends)
 const mockUseExpenses = vi.mocked(useExpenses)
 const mockUsePayments = vi.mocked(usePayments)
@@ -140,6 +146,7 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
+  mockUseAdmin.mockReturnValue({ status: 'admin', uid: 'admin-uid-123' })
   mockUseFriends.mockReturnValue({
     status: 'ok',
     friends: [friendMo, friendSang, friendChung],
@@ -238,7 +245,8 @@ describe('AdminTripEdit', () => {
     await user.click(screen.getByRole('button', { name: 'Lưu' }))
 
     expect(mockCreateTrip).toHaveBeenCalledTimes(1)
-    const [, tripInput, qrs] = mockCreateTrip.mock.calls[0]
+    const [, ownerUid, tripInput, qrs] = mockCreateTrip.mock.calls[0]
+    expect(ownerUid).toBe('admin-uid-123')
     expect(tripInput.name).toBe('Đà Lạt 2026')
     expect(tripInput.members.map((m) => m.id)).toEqual(['mo', 'sang', 'chung'])
     expect(tripInput.members.map((m) => m.hasStaticQr)).toEqual([false, true, true])

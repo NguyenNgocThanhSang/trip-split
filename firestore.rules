@@ -20,6 +20,7 @@
 //    - updatedAt: timestamp (bắt buộc, == request.time)
 //
 // 2. Collection: trips/{tripId} (tripId dài đúng 10 ký tự [a-z0-9])
+//    - ownerUid: string (tùy chọn ở PR-A Bridge, 1..128 ký tự, bất biến sau khi gán) - UID chủ sở hữu chuyến đi
 //    - name: string (bắt buộc, 1..100 ký tự) - Tên chuyến đi
 //    - startDate: string (tùy chọn, YYYY-MM-DD) - Ngày bắt đầu
 //    - endDate: string (tùy chọn, YYYY-MM-DD) - Ngày kết thúc
@@ -53,6 +54,16 @@
 // 5. Subcollection: trips/{tripId}/memberQrs/{memberId} (memberId thuộc trip.memberIds)
 //    - dataUrl: string (bắt buộc, <= 100.000 ký tự, data:image/(webp|jpeg|png);base64,...) - Ảnh QR MoMo tĩnh
 //    - updatedAt: timestamp (bắt buộc, == request.time)
+//
+// 6. Subcollection: users/{uid}/friends/{friendId} (CHỈ admin đọc/ghi trong ngăn UID của mình ở PR-A; bản sao mirror từ /friends)
+//    - name: string (bắt buộc, 1..40 ký tự) - Tên hiển thị trong danh bạ
+//    - bankBin: string (tùy chọn, đúng 6 chữ số NAPAS) - Mã BIN ngân hàng
+//    - bankShortName: string (tùy chọn, 1..30 ký tự) - Tên ngắn ngân hàng
+//    - accountNo: string (tùy chọn, 1..25 ký tự) - Số tài khoản ngân hàng
+//    - accountName: string (tùy chọn, 1..60 ký tự) - Tên chủ tài khoản
+//    - momoQrDataUrl: string (tùy chọn, <= 100.000 ký tự, data:image/(webp|jpeg|png);base64,...) - Ảnh QR MoMo đã nén
+//    - createdAt: timestamp (bắt buộc, is timestamp để chép nguyên Timestamp gốc từ /friends khi mirror)
+//    - updatedAt: timestamp (bắt buộc, is timestamp để chép nguyên Timestamp gốc từ /friends khi mirror)
 //
 // ===============================================================
 
@@ -99,12 +110,13 @@ service cloud.firestore {
 
     // ---------- validators ----------
 
-    // Kiểm tra toàn bộ schema của document chuyến đi (trips) cho cả thao tác tạo và cập nhật bởi admin.
+    // Kiểm tra toàn bộ schema của document chuyến đi (trips) ở giai đoạn Bridge (PR-A): chấp nhận ownerUid tùy chọn để chuyến cũ chưa migrate vẫn sửa được.
     function validTrip(d) {
-      return d.keys().hasOnly(['name','startDate','endDate','members','memberIds',
+      return d.keys().hasOnly(['ownerUid','name','startDate','endDate','members','memberIds',
                                'allowGuestExpenses','locked','createdAt','updatedAt'])
         && d.keys().hasAll(['name','members','memberIds','allowGuestExpenses','locked',
                             'createdAt','updatedAt'])
+        && (!('ownerUid' in d) || isText(d.ownerUid, 128))
         && isText(d.name, 100)
         && (!('startDate' in d) || isDate(d.startDate))
         && (!('endDate' in d) || isDate(d.endDate))
@@ -155,6 +167,21 @@ service cloud.firestore {
         && d.updatedAt == request.time;
     }
 
+    // Kiểm tra schema hồ sơ bạn bè khi admin đồng bộ mirror từ /friends sang users/{uid}/friends: cho phép giữ nguyên đối tượng Timestamp gốc thay vì ép request.time.
+    function d_validFriendBridge(d) {
+      return d.keys().hasOnly(['name','bankBin','bankShortName','accountNo','accountName',
+                               'momoQrDataUrl','createdAt','updatedAt'])
+        && d.keys().hasAll(['name','createdAt','updatedAt'])
+        && isText(d.name, 40)
+        && (!('bankBin' in d) || (d.bankBin is string && d.bankBin.matches('^[0-9]{6}$')))
+        && (!('bankShortName' in d) || isText(d.bankShortName, 30))
+        && (!('accountNo' in d) || isText(d.accountNo, 25))
+        && (!('accountName' in d) || isText(d.accountName, 60))
+        && (!('momoQrDataUrl' in d) || isQrDataUrl(d.momoQrDataUrl))
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
     // ---------- collections ----------
 
     match /friends/{friendId} {
@@ -168,20 +195,37 @@ service cloud.firestore {
         && request.resource.data.createdAt == resource.data.createdAt;
     }
 
+    match /users/{uid}/friends/{friendId} {
+      // Chỉ admin được đọc hoặc xóa bản ghi dư trong ngăn UID của chính mình để phục vụ đồng bộ mirror danh bạ lũy đẳng ở PR-A.
+      allow read, delete: if isAdmin() && request.auth.uid == uid;
+      // Chỉ admin được tạo hoặc ghi đè hồ sơ bạn bè mirror vào ngăn UID của chính mình với ràng buộc schema và giữ nguyên Timestamp gốc từ /friends.
+      allow create, update: if isAdmin() && request.auth.uid == uid
+        && d_validFriendBridge(request.resource.data);
+    }
+
     match /trips/{tripId} {
       // Cho phép mọi người có link (kể cả khách không đăng nhập) đọc 1 chuyến theo tripId ngẫu nhiên 10 ký tự khó đoán.
       allow get: if true;
       // Chỉ admin được liệt kê toàn bộ danh sách chuyến để khách không thể dò ra các chuyến khác và STK bên trong.
       allow list: if isAdmin();
-      // Chỉ admin được tạo chuyến mới với tripId đúng 10 ký tự [a-z0-9], hợp lệ schema và createdAt == request.time.
+      // Chỉ admin được tạo chuyến mới với tripId đúng 10 ký tự [a-z0-9], hợp lệ schema, createdAt == request.time, và nếu có gửi ownerUid thì bắt buộc bằng UID của chính admin.
       allow create: if isAdmin()
         && tripId.matches('^[a-z0-9]{10}$')
         && validTrip(request.resource.data)
+        && (!('ownerUid' in request.resource.data) || request.resource.data.ownerUid == request.auth.uid)
         && request.resource.data.createdAt == request.time;
-      // Chỉ admin được sửa thông tin chuyến (thành viên, STK, khóa sổ, bật/tắt khách nhập) và không được đổi createdAt.
-      allow update: if isAdmin()
-        && validTrip(request.resource.data)
-        && request.resource.data.createdAt == resource.data.createdAt;
+      // Chỉ admin được sửa thông tin chuyến theo 2 nhánh: (1) sửa bình thường giữ createdAt và cấm đổi/xóa ownerUid đã có, hoặc (2) gắn ownerUid lần đầu cho chuyến cũ mà không làm thay đổi updatedAt hay trường khác.
+      allow update: if isAdmin() && (
+        (validTrip(request.resource.data)
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.get('ownerUid', request.auth.uid) == request.auth.uid
+          && (!('ownerUid' in resource.data)
+              || ('ownerUid' in request.resource.data && request.resource.data.ownerUid == resource.data.ownerUid)))
+        ||
+        (!('ownerUid' in resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerUid'])
+          && request.resource.data.ownerUid == request.auth.uid)
+      );
       // Chỉ admin được xóa chuyến đi.
       allow delete: if isAdmin();
 

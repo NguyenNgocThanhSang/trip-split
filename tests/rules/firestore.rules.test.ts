@@ -6,6 +6,7 @@ import { assertFails, assertSucceeds, type RulesTestEnvironment } from '@firebas
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -15,7 +16,7 @@ import {
   Timestamp,
   updateDoc,
 } from 'firebase/firestore'
-import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { ADMIN_UID, makeEnv, seedTrip } from '../helpers/env'
 
 const TRIP_ID = 'k3x9p2qm7a'
@@ -384,7 +385,160 @@ describe('Firestore Security Rules', () => {
     })
   })
 
-  describe('8. Mặc định chặn mọi collection khác', () => {
+  describe('8. Bridge Rules & đồng bộ dữ liệu đa người dùng (PR-A)', () => {
+    const OLD_TIME = Timestamp.fromMillis(1700000000000)
+
+    const validTripPayload = (overrides: Record<string, unknown> = {}) => ({
+      name: 'Đà Lạt 2026',
+      members: [
+        { id: 'sang', name: 'Sang', hasStaticQr: false },
+        { id: 'chung', name: 'Chung', hasStaticQr: false },
+      ],
+      memberIds: ['sang', 'chung'],
+      allowGuestExpenses: false,
+      locked: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      ...overrides,
+    })
+
+    it('cho phép gắn ownerUid lần đầu giữ nguyên updatedAt và chặn gắn lần 2, sai UID hoặc đổi field khác', async () => {
+      // Seed chuyến cũ chưa có ownerUid với updatedAt quá khứ cố định
+      await seedTrip(env, TRIP_ID, {
+        createdAt: OLD_TIME,
+        updatedAt: OLD_TIME,
+      })
+
+      // Chặn gắn ownerUid của UID khác
+      await assertFails(
+        updateDoc(doc(adminDb(), 'trips', TRIP_ID), {
+          ownerUid: 'other-uid',
+        }),
+      )
+
+      // Chặn gắn ownerUid kèm sửa thêm field khác khi không dùng updatedAt == request.time
+      await assertFails(
+        updateDoc(doc(adminDb(), 'trips', TRIP_ID), {
+          ownerUid: ADMIN_UID,
+          locked: true,
+        }),
+      )
+
+      // Gắn ownerUid == ADMIN_UID lần đầu thành công mà không làm nhảy updatedAt
+      await assertSucceeds(
+        updateDoc(doc(adminDb(), 'trips', TRIP_ID), {
+          ownerUid: ADMIN_UID,
+        }),
+      )
+      const afterSnap = await getDoc(doc(adminDb(), 'trips', TRIP_ID))
+      expect(afterSnap.data()?.ownerUid).toBe(ADMIN_UID)
+      expect(afterSnap.data()?.updatedAt.toMillis()).toBe(OLD_TIME.toMillis())
+
+      // Chặn gắn ownerUid lần 2 khi chuyến đã có ownerUid
+      await assertFails(
+        updateDoc(doc(adminDb(), 'trips', TRIP_ID), {
+          ownerUid: ADMIN_UID,
+        }),
+      )
+    })
+
+    it('cho phép updateTrip sửa chuyến đã có ownerUid nhưng chặn đổi hoặc xóa ngược ownerUid', async () => {
+      await seedTrip(env, TRIP_ID, {
+        ownerUid: ADMIN_UID,
+        createdAt: OLD_TIME,
+        updatedAt: OLD_TIME,
+      })
+
+      // Sửa chuyến hợp lệ (giữ nguyên ownerUid và updatedAt == request.time)
+      await assertSucceeds(
+        updateDoc(doc(adminDb(), 'trips', TRIP_ID), {
+          locked: true,
+          updatedAt: serverTimestamp(),
+        }),
+      )
+
+      // Chặn đổi ownerUid sang UID khác dù có updatedAt == request.time
+      await assertFails(
+        updateDoc(doc(adminDb(), 'trips', TRIP_ID), {
+          ownerUid: 'other-uid',
+          updatedAt: serverTimestamp(),
+        }),
+      )
+
+      // Chặn xóa ngược ownerUid bằng deleteField()
+      await assertFails(
+        updateDoc(doc(adminDb(), 'trips', TRIP_ID), {
+          ownerUid: deleteField(),
+          updatedAt: serverTimestamp(),
+        }),
+      )
+    })
+
+    it('cho phép tạo chuyến với ownerUid của chính admin hoặc không có ownerUid, và chặn ownerUid người khác', async () => {
+      await assertSucceeds(
+        setDoc(doc(adminDb(), 'trips', 'tripowner1'), validTripPayload({ ownerUid: ADMIN_UID })),
+      )
+      await assertSucceeds(setDoc(doc(adminDb(), 'trips', 'triptemp02'), validTripPayload()))
+      await assertFails(
+        setDoc(doc(adminDb(), 'trips', 'tripbad003'), validTripPayload({ ownerUid: 'other-uid' })),
+      )
+    })
+
+    it('cho phép admin mirror danh bạ sang users/{adminUid}/friends giữ Timestamp gốc và chặn user khác/khách', async () => {
+      const targetRef = doc(adminDb(), 'users', ADMIN_UID, 'friends', 'sang')
+      const legacyFriend = {
+        name: 'Sang',
+        bankBin: '970436',
+        bankShortName: 'Vietcombank',
+        accountNo: '0123456789',
+        accountName: 'NGUYEN NGOC SANG',
+        momoQrDataUrl: SAMPLE_QR_DATA_URL,
+        createdAt: OLD_TIME,
+        updatedAt: OLD_TIME,
+      }
+
+      // Tạo mới và ghi đè mirror giữ nguyên Timestamp gốc
+      await assertSucceeds(setDoc(targetRef, legacyFriend))
+      await assertSucceeds(
+        setDoc(targetRef, {
+          ...legacyFriend,
+          name: 'Sang (đã sửa)',
+        }),
+      )
+
+      // Chặn thiếu name hoặc thiếu timestamp
+      await assertFails(
+        setDoc(doc(adminDb(), 'users', ADMIN_UID, 'friends', 'bad1'), {
+          name: '',
+          createdAt: OLD_TIME,
+          updatedAt: OLD_TIME,
+        }),
+      )
+      await assertFails(
+        setDoc(doc(adminDb(), 'users', ADMIN_UID, 'friends', 'bad2'), {
+          name: 'Chung',
+          createdAt: 'not-a-timestamp',
+          updatedAt: OLD_TIME,
+        }),
+      )
+
+      // Chặn khách và tài khoản Google khác đọc/ghi/xóa ngăn danh bạ của admin hoặc của chính họ
+      await assertFails(getDoc(doc(guestDb(), 'users', ADMIN_UID, 'friends', 'sang')))
+      await assertFails(getDocs(collection(otherUserDb(), 'users', ADMIN_UID, 'friends')))
+      await assertFails(
+        setDoc(doc(otherUserDb(), 'users', ADMIN_UID, 'friends', 'sang'), legacyFriend),
+      )
+      await assertFails(deleteDoc(doc(otherUserDb(), 'users', ADMIN_UID, 'friends', 'sang')))
+      await assertFails(
+        setDoc(doc(otherUserDb(), 'users', 'random-google-uid', 'friends', 'sang'), legacyFriend),
+      )
+
+      // Admin được xóa bản ghi dư trong ngăn danh bạ của mình
+      await assertSucceeds(deleteDoc(targetRef))
+    })
+  })
+
+  describe('9. Mặc định chặn mọi collection khác', () => {
     it('chặn ghi vào đường dẫn ngoài danh sách collection được phép kể cả với admin', async () => {
       await assertFails(setDoc(doc(adminDb(), 'other', 'x'), { hello: 'world' }))
     })
