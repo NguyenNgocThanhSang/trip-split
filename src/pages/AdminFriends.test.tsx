@@ -7,6 +7,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useAuth } from '@/data/auth'
 import { deleteFriend, saveFriend, useFriends } from '@/data/friends'
 import type { Friend } from '@/data/types'
 import { AdminFriends } from './AdminFriends'
@@ -15,12 +16,17 @@ vi.mock('@/data/firebase', () => ({
   db: {},
 }))
 
+vi.mock('@/data/auth', () => ({
+  useAuth: vi.fn(),
+}))
+
 vi.mock('@/data/friends', () => ({
   useFriends: vi.fn(),
   saveFriend: vi.fn(),
   deleteFriend: vi.fn(),
 }))
 
+const mockUseAuth = vi.mocked(useAuth)
 const mockUseFriends = vi.mocked(useFriends)
 const mockSaveFriend = vi.mocked(saveFriend)
 const mockDeleteFriend = vi.mocked(deleteFriend)
@@ -63,6 +69,11 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
+  mockUseAuth.mockReturnValue({
+    status: 'verified',
+    user: { uid: 'alice-uid', email: 'alice@example.com', displayName: 'Alice' },
+    tokenRevision: 1,
+  })
   mockUseFriends.mockReturnValue({ status: 'ok', friends: [] })
   mockSaveFriend.mockResolvedValue('friend-new')
   mockDeleteFriend.mockResolvedValue()
@@ -103,9 +114,11 @@ describe('AdminFriends', () => {
 
     await user.click(screen.getByRole('button', { name: 'Lưu' }))
 
+    expect(mockUseFriends).toHaveBeenCalledWith('alice-uid', 1)
     expect(mockSaveFriend).toHaveBeenCalledTimes(1)
     expect(mockSaveFriend).toHaveBeenCalledWith(
       expect.anything(),
+      'alice-uid',
       expect.objectContaining({
         name: 'Sang',
         bankBin: '970436',
@@ -161,6 +174,7 @@ describe('AdminFriends', () => {
 
     expect(mockSaveFriend).toHaveBeenCalledWith(
       expect.anything(),
+      'alice-uid',
       expect.objectContaining({
         id: 'f1',
         name: 'Sang Nguyễn',
@@ -179,6 +193,6 @@ describe('AdminFriends', () => {
     await user.click(screen.getByRole('button', { name: 'Xóa' }))
 
     expect(mockDeleteFriend).toHaveBeenCalledTimes(1)
-    expect(mockDeleteFriend).toHaveBeenCalledWith(expect.anything(), 'f1')
+    expect(mockDeleteFriend).toHaveBeenCalledWith(expect.anything(), 'alice-uid', 'f1')
   })
 })

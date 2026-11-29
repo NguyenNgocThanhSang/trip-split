@@ -10,7 +10,9 @@ import {
   type Firestore,
   getDocs,
   onSnapshot,
+  query,
   serverTimestamp,
+  where,
   writeBatch,
 } from 'firebase/firestore'
 import { useEffect, useState } from 'react'
@@ -160,16 +162,26 @@ export function useTrip(tripId: string): TripState {
 }
 
 /**
- * Lắng nghe toàn bộ danh sách chuyến đi cho trang quản trị Admin, sắp mới nhất lên đầu.
+ * Lắng nghe realtime danh sách các chuyến đi do `ownerUid` tạo, sắp mới nhất lên đầu.
+ * Đưa `tokenRevision` vào deps để tự đăng ký lại đúng 1 lần khi JWT được làm mới nếu trước đó gặp `permission-denied` (B2).
  *
+ * @param ownerUid - Firebase Auth UID của người dùng đang đăng nhập
+ * @param tokenRevision - Số phiên bản token hiện tại từ `useAuth()`
  * @returns Trạng thái tải và mảng `trips` đã sắp xếp theo `createdAt` giảm dần
  */
-export function useTripList(): TripListState {
-  const [state, setState] = useState<TripListState>({ status: 'loading', trips: [] })
+export function useTripList(ownerUid: string, tokenRevision = 0): TripListState {
+  const queryKey = `${ownerUid}:${tokenRevision}`
+  const [entry, setEntry] = useState<{ key: string; state: TripListState }>({
+    key: queryKey,
+    state: { status: 'loading', trips: [] },
+  })
 
   useEffect(() => {
+    if (!ownerUid) return
+
+    const q = query(collection(db, 'trips'), where('ownerUid', '==', ownerUid))
     const unsubscribe = onSnapshot(
-      collection(db, 'trips'),
+      q,
       (snap) => {
         const trips = snap.docs
           .map((d) => ({ ...(d.data() as TripDoc), id: d.id }))
@@ -178,17 +190,20 @@ export function useTripList(): TripListState {
             const tb = b.createdAt?.toMillis() ?? Number.MAX_SAFE_INTEGER
             return tb - ta
           })
-        setState({ status: 'ok', trips })
+        setEntry({ key: queryKey, state: { status: 'ok', trips } })
       },
       (err) => {
-        logError('trips.subscribe', err)
-        setState({ status: 'error', trips: [] })
+        logError('trips.subscribe', err, { ownerUid, tokenRevision })
+        setEntry({ key: queryKey, state: { status: 'error', trips: [] } })
       },
     )
     return () => unsubscribe()
-  }, [])
+  }, [ownerUid, tokenRevision, queryKey])
 
-  return state
+  if (!ownerUid) {
+    return { status: 'ok', trips: [] }
+  }
+  return entry.key === queryKey ? entry.state : { status: 'loading', trips: [] }
 }
 
 /**

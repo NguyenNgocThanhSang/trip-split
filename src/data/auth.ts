@@ -1,23 +1,35 @@
 /**
- * Lớp xác thực quản trị viên dùng Firebase Auth (Google Sign-In bằng popup).
- * Chứa hàm thuần `adminStateFor`, hook `useAdmin` và các thao tác đăng nhập/đăng xuất.
+ * Lớp xác thực người dùng đa tài khoản dùng Firebase Auth (Google Sign-In bằng popup).
+ * Theo dõi JWT claims qua `onIdTokenChanged` để phân biệt trạng thái chưa xác thực email (`unverified`)
+ * và đã xác thực (`verified`), đồng thời hỗ trợ chờ đồng bộ ngoại tuyến trước khi đăng xuất.
  */
-import { useEffect, useState } from 'react'
 import {
   GoogleAuthProvider,
-  onAuthStateChanged,
+  onIdTokenChanged,
   signInWithPopup,
   signOut as firebaseSignOut,
 } from 'firebase/auth'
+import { type Firestore, waitForPendingWrites } from 'firebase/firestore'
+import { useEffect, useState } from 'react'
 import { auth } from './firebase'
 
+/** Thông tin tối thiểu của người dùng Firebase Auth dùng cho giao diện và truy vấn theo `uid`. */
+export interface AuthUser {
+  /** Firebase Auth UID duy nhất và bất biến của tài khoản. */
+  uid: string
+  /** Địa chỉ email của tài khoản (có thể `null` với một số nhà cung cấp). */
+  email: string | null
+  /** Tên hiển thị của người dùng (tùy chọn). */
+  displayName: string | null
+}
+
 /**
- * Trạng thái phân quyền quản trị viên ở phía giao diện.
- * Lưu ý: đây chỉ là trạng thái hiển thị UI; quyền thực tế do `firestore.rules` kiểm soát.
+ * Trạng thái xác thực ở phía giao diện.
+ * Lưu ý: đây chỉ là trạng thái điều hướng UI; quyền đọc/ghi thực tế do `firestore.rules` kiểm soát.
  */
-export type AdminState =
+export type AuthState =
   | {
-      /** Đang chờ Firebase Auth khôi phục phiên đăng nhập ban đầu. */
+      /** Đang chờ Firebase Auth khôi phục phiên đăng nhập hoặc đọc token claims ban đầu. */
       status: 'loading'
     }
   | {
@@ -25,68 +37,183 @@ export type AdminState =
       status: 'signed-out'
     }
   | {
-      /** Đã đăng nhập nhưng UID không khớp với `VITE_ADMIN_UID`. */
-      status: 'not-admin'
-      /** Email của tài khoản Google vừa đăng nhập (nếu có) để người dùng nhận biết nhầm tài khoản. */
-      email: string | null
+      /** Đã đăng nhập nhưng JWT claim `email_verified` chưa là `true`. */
+      status: 'unverified'
+      /** Thông tin tài khoản hiện tại. */
+      user: AuthUser
+      /** Số phiên bản tăng dần mỗi lần `onIdTokenChanged` nhận token mới. */
+      tokenRevision: number
     }
   | {
-      /** Đã đăng nhập đúng tài khoản quản trị viên. */
-      status: 'admin'
-      /** Firebase Auth UID của quản trị viên. */
-      uid: string
+      /** Đã đăng nhập và đã xác thực email thành công (`email_verified === true`). */
+      status: 'verified'
+      /** Thông tin tài khoản đã xác thực. */
+      user: AuthUser
+      /** Số phiên bản tăng dần mỗi lần `onIdTokenChanged` nhận token mới để listener tự đăng ký lại khi đổi token. */
+      tokenRevision: number
     }
 
+/** Giao diện tối thiểu của Firebase `User` phục vụ unit test `resolveEmailVerified` không cần khởi tạo SDK. */
+export interface TokenClaimUser {
+  /** Cờ `emailVerified` trên đối tượng User trong bộ nhớ. */
+  emailVerified: boolean
+  /** Hàm lấy ID Token Result chứa claims thực tế trong JWT gửi lên Firestore. */
+  getIdTokenResult: () => Promise<{ claims: Record<string, unknown> }>
+}
+
 /**
- * Suy luận trạng thái phân quyền quản trị từ thông tin người dùng hiện tại và UID admin cấu hình.
- * Tách thành hàm thuần để unit test độc lập mà không cần khởi tạo Firebase SDK.
+ * Suy luận `AuthState` thuần từ thông tin người dùng, cờ `isEmailVerified` và số phiên bản token.
+ * Tách thành hàm thuần để unit test độc lập không cần Firebase SDK.
  *
- * @param user Thông tin tối thiểu của người dùng Firebase Auth, hoặc `null` nếu chưa đăng nhập
- * @param adminUid UID quản trị viên kỳ vọng (thường lấy từ `import.meta.env.VITE_ADMIN_UID`)
- * @returns Trạng thái `AdminState` tương ứng
+ * @param user - Thông tin người dùng hiện tại hoặc `null` nếu chưa đăng nhập
+ * @param isEmailVerified - Trạng thái xác thực email lấy từ JWT claims (hoặc fallback khi mất mạng)
+ * @param tokenRevision - Số thứ tự phiên bản token hiện tại (`>= 0`)
+ * @returns Trạng thái `AuthState` tương ứng
  */
-export function adminStateFor(
-  user: { uid: string; email: string | null } | null,
-  adminUid: string,
-): AdminState {
+export function authStateFor(
+  user: AuthUser | null,
+  isEmailVerified: boolean,
+  tokenRevision: number,
+): AuthState {
   if (user === null) {
     return { status: 'signed-out' }
   }
-
-  const expectedUid = adminUid.trim()
-  // Nếu chưa cấu hình adminUid hoặc rỗng thì không bao giờ cấp quyền admin kể cả khi uid rỗng
-  if (expectedUid.length > 0 && user.uid === expectedUid) {
-    return { status: 'admin', uid: user.uid }
+  if (!isEmailVerified) {
+    return { status: 'unverified', user, tokenRevision }
   }
+  return { status: 'verified', user, tokenRevision }
+}
 
-  return {
-    status: 'not-admin',
-    email: user.email,
+/**
+ * Xác định trạng thái `email_verified` thực tế từ JWT claims gửi cho Firestore,
+ * tránh race condition khi `user.reload()` cập nhật `user.emailVerified` trước lúc có JWT mới.
+ * Nếu thiết bị mất mạng khiến `getIdTokenResult()` reject khi token hết hạn, fallback về `user.emailVerified`
+ * để giao diện không bị kẹt vĩnh viễn ở trạng thái `loading` (Review Focus B1).
+ *
+ * @param user - Đối tượng người dùng Firebase Auth có `emailVerified` và `getIdTokenResult()`
+ * @returns Promise trả về `true` nếu người dùng đã xác thực email
+ */
+export async function resolveEmailVerified(user: TokenClaimUser): Promise<boolean> {
+  try {
+    const tokenResult = await user.getIdTokenResult()
+    return tokenResult.claims.email_verified === true
+  } catch {
+    // Mất mạng lúc token quá hạn khiến getIdTokenResult() reject -> rơi về user.emailVerified đã lưu cục bộ
+    return user.emailVerified
   }
 }
 
 /**
- * Hook theo dõi phiên đăng nhập Firebase Auth theo thời gian thực và đối chiếu với `VITE_ADMIN_UID`.
+ * Chuyển đổi mã lỗi Firebase Auth sang thông báo tiếng Việt dễ hiểu cho người dùng.
  *
- * @returns Trạng thái `AdminState` hiện tại (`loading`, `signed-out`, `not-admin` hoặc `admin`)
+ * @param error - Lỗi ném ra từ Firebase Auth SDK
+ * @returns Chuỗi thông báo tiếng Việt phù hợp để hiển thị trên UI hoặc toast
  */
-export function useAdmin(): AdminState {
-  const [state, setState] = useState<AdminState>({ status: 'loading' })
+export function getAuthErrorMessage(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : ''
+
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Email hoặc mật khẩu không đúng. Nếu trước đây bạn dùng Google, hãy chọn "Tiếp tục với Google".'
+    case 'auth/email-already-in-use':
+      return 'Email này đã được đăng ký. Vui lòng chuyển sang tab Đăng nhập hoặc dùng Quên mật khẩu.'
+    case 'auth/account-exists-with-different-credential':
+      return 'Email này đã liên kết với phương thức đăng nhập khác. Hãy thử đăng nhập bằng Google hoặc mật khẩu cũ.'
+    case 'auth/weak-password':
+      return 'Mật khẩu cần có ít nhất 6 ký tự.'
+    case 'auth/invalid-email':
+      return 'Địa chỉ email không đúng định dạng.'
+    case 'auth/too-many-requests':
+    case 'auth/quota-exceeded':
+      return 'Hệ thống đang giới hạn gửi yêu cầu liên tiếp hoặc chạm hạn mức email trong ngày. Vui lòng thử lại sau.'
+    case 'auth/unauthorized-domain':
+      return 'Tên miền hiện tại chưa được cấp phép đăng nhập Google (bản xem trước chỉ hỗ trợ đăng nhập Email/Mật khẩu).'
+    case 'auth/user-disabled':
+      return 'Tài khoản này đã bị vô hiệu hóa.'
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Bạn đã đóng cửa sổ đăng nhập Google.'
+    case 'auth/popup-blocked':
+      return 'Trình duyệt đang chặn cửa sổ bật lên. Vui lòng cho phép popup rồi thử lại.'
+    case 'auth/network-request-failed':
+      return 'Không có kết nối mạng. Vui lòng kiểm tra và thử lại.'
+    default:
+      return 'Đăng nhập thất bại. Vui lòng thử lại.'
+  }
+}
+
+/**
+ * Chờ đồng bộ các thao tác ghi ngoại tuyến lên máy chủ Firestore trong tối đa `timeoutMs` mili-giây.
+ * Dùng trước khi đăng xuất để cảnh báo người dùng nếu còn dữ liệu cục bộ chưa kịp đẩy lên (Review Focus B7).
+ *
+ * @param firestore - Thực thể Firestore đang sử dụng
+ * @param timeoutMs - Thời gian chờ tối đa tính bằng mili-giây (mặc định `2500` ms)
+ * @param waitFn - Hàm chờ ghi (cho phép tiêm mock trong unit test)
+ * @returns `'synced'` nếu mọi thao tác ghi đã đồng bộ, hoặc `'timed-out'` nếu quá thời hạn chờ
+ */
+export async function waitForPendingWritesWithTimeout(
+  firestore: Firestore,
+  timeoutMs = 2500,
+  waitFn: (fs: Firestore) => Promise<void> = waitForPendingWrites,
+): Promise<'synced' | 'timed-out'> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const timeoutPromise = new Promise<'timed-out'>((resolve) => {
+      timer = setTimeout(() => resolve('timed-out'), timeoutMs)
+    })
+    const syncPromise = waitFn(firestore).then(() => 'synced' as const)
+    return await Promise.race([syncPromise, timeoutPromise])
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+    }
+  }
+}
+
+/**
+ * Hook theo dõi phiên đăng nhập Firebase Auth theo thời gian thực thông qua `onIdTokenChanged`.
+ * Đọc `claims.email_verified` từ JWT (có fallback offline) và tăng `tokenRevision` mỗi lần token thay đổi
+ * để các listener dữ liệu tự đăng ký lại ngay khi nhận token mới.
+ *
+ * @returns Trạng thái `AuthState` hiện tại (`loading`, `signed-out`, `unverified` hoặc `verified`)
+ */
+export function useAuth(): AuthState {
+  const [state, setState] = useState<AuthState>({ status: 'loading' })
 
   useEffect(() => {
-    const configuredAdminUid = import.meta.env.VITE_ADMIN_UID ?? ''
+    let generation = 0
 
-    // onAuthStateChanged luôn gọi callback bất đồng bộ khi khởi tạo và mỗi khi đổi phiên
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setState(
-        adminStateFor(
-          user ? { uid: user.uid, email: user.email } : null,
-          configuredAdminUid,
-        ),
-      )
+    // Dùng onIdTokenChanged thay vì onAuthStateChanged để bắt cả sự kiện cấp lại JWT sau khi xác thực email
+    const unsubscribe = onIdTokenChanged(auth, (user) => {
+      const currentGen = ++generation
+      if (!user) {
+        setState({ status: 'signed-out' })
+        return
+      }
+
+      const authUser: AuthUser = {
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+      }
+
+      void resolveEmailVerified(user).then((verified) => {
+        // Bỏ qua kết quả trễ nếu phiên đăng nhập/token đã chuyển sang thế hệ mới hơn
+        if (currentGen === generation) {
+          setState(authStateFor(authUser, verified, currentGen))
+        }
+      })
     })
 
-    return unsubscribe
+    return () => {
+      generation += 1
+      unsubscribe()
+    }
   }, [])
 
   return state
@@ -105,7 +232,8 @@ export async function signInWithGoogle(): Promise<void> {
 }
 
 /**
- * Đăng xuất tài khoản Google hiện tại khỏi Firebase Auth.
+ * Đăng xuất tài khoản hiện tại khỏi Firebase Auth.
+ * Cố ý không gọi `terminate`/`clearIndexedDbPersistence` để giữ nguyên cache xem offline trên điện thoại cá nhân.
  *
  * @returns Promise hoàn tất sau khi phiên đăng nhập được xóa
  */

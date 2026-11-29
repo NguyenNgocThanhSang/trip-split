@@ -1,5 +1,5 @@
 /**
- * Màn hình tạo chuyến đi mới (`/admin/trips/new`) và chỉnh sửa chuyến đi (`/admin/trips/:tripId`).
+ * Màn hình tạo chuyến đi mới (`/trips/new`) và chỉnh sửa chuyến đi (`/trips/:tripId`).
  * Cho phép chọn thành viên từ danh bạ theo thứ tự, đồng bộ snapshot ngân hàng/QR mới nhất, bật/tắt khóa sổ và xóa chuyến dây chuyền.
  */
 import { type FormEvent, useMemo, useState } from 'react'
@@ -31,7 +31,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { useAdmin } from '@/data/auth'
+import { useAuth } from '@/data/auth'
 import { useExpenses } from '@/data/expenses'
 import { db } from '@/data/firebase'
 import { type FriendsState, useFriends } from '@/data/friends'
@@ -287,7 +287,7 @@ function TripEditorForm({
         }
         const newTripId = await createTrip(db, ownerUid, tripInput, qrs)
         toast.success('Đã tạo chuyến đi mới.')
-        navigate(`/admin/trips/${newTripId}`, { replace: true })
+        navigate(`/trips/${newTripId}`, { replace: true })
       } else {
         await updateTrip(db, initialTrip.id, tripInput, pendingQrs)
         setPendingQrs({})
@@ -323,7 +323,7 @@ function TripEditorForm({
       await deleteTripCascade(db, initialTrip.id)
       toast.success(`Đã xóa chuyến "${initialTrip.name}".`)
       setDeleteDialogOpen(false)
-      navigate('/admin/trips', { replace: true })
+      navigate('/trips', { replace: true })
     } catch (error) {
       logError('tripEdit.delete', error, { tripId: initialTrip.id })
       toast.error('Không thể xóa chuyến đi lúc này. Vui lòng thử lại.')
@@ -342,7 +342,7 @@ function TripEditorForm({
           className="min-h-11 min-w-11 shrink-0"
           aria-label="Quay lại danh sách chuyến đi"
         >
-          <Link to="/admin/trips">
+          <Link to="/trips">
             <ArrowLeft />
           </Link>
         </Button>
@@ -468,7 +468,7 @@ function TripEditorForm({
                   Danh bạ chưa có ai. Hãy thêm bạn bè trước khi tạo chuyến đi.
                 </p>
                 <Button asChild variant="outline" size="sm" className="min-h-11">
-                  <Link to="/admin/friends">
+                  <Link to="/friends">
                     <Users />
                     Tới danh bạ bạn bè
                   </Link>
@@ -633,18 +633,19 @@ function TripEditorForm({
 }
 
 /**
- * Trang bao bọc cho `/admin/trips/new` và `/admin/trips/:tripId`.
- * Tải dữ liệu chuyến đi (nếu đang sửa) và danh bạ bạn bè trước khi dựng biểu mẫu `TripEditorForm`.
+ * Trang bao bọc cho `/trips/new` và `/trips/:tripId`.
+ * Tải dữ liệu chuyến đi (nếu đang sửa) và danh bạ bạn bè của người dùng hiện tại trước khi dựng `TripEditorForm`.
  *
- * @returns Trạng thái tải, báo lỗi hoặc biểu mẫu tạo/chỉnh sửa chuyến đi
+ * @returns Trạng thái tải, báo lỗi không đủ quyền hoặc biểu mẫu tạo/chỉnh sửa chuyến đi
  */
 export function AdminTripEdit() {
   const { tripId = '' } = useParams()
   const isEditing = Boolean(tripId)
 
-  const admin = useAdmin()
-  const ownerUid = admin.status === 'admin' ? admin.uid : ''
-  const friendsState = useFriends()
+  const auth = useAuth()
+  const ownerUid = auth.status === 'verified' ? auth.user.uid : ''
+  const tokenRevision = auth.status === 'verified' ? auth.tokenRevision : 0
+  const friendsState = useFriends(ownerUid, tokenRevision)
   const tripState = useTrip(tripId)
   const expensesState = useExpenses(tripId)
   const paymentsState = usePayments(tripId)
@@ -679,11 +680,39 @@ export function AdminTripEdit() {
             </AlertDescription>
           </Alert>
           <Button asChild variant="outline" className="min-h-11">
-            <Link to="/admin/trips">
+            <Link to="/trips">
               <ArrowLeft />
               Về danh sách chuyến đi
             </Link>
           </Button>
+        </div>
+      )
+    }
+
+    if (tripState.trip.ownerUid !== ownerUid) {
+      return (
+        <div className="flex flex-col gap-4 p-4">
+          <Alert variant="destructive">
+            <AlertCircle />
+            <AlertTitle>Bạn không phải người tạo chuyến đi này</AlertTitle>
+            <AlertDescription>
+              Chỉ người tạo chuyến mới có thể chỉnh sửa thành viên, thông tin ngân hàng hoặc khóa sổ. Bạn vẫn có thể mở trang chuyến đi ở chế độ thành viên.
+            </AlertDescription>
+          </Alert>
+          <div className="flex flex-col gap-2">
+            <Button asChild className="min-h-11">
+              <Link to={`/t/${tripState.trip.id}`}>
+                <ExternalLink />
+                Xem chuyến đi
+              </Link>
+            </Button>
+            <Button asChild variant="outline" className="min-h-11">
+              <Link to="/trips">
+                <ArrowLeft />
+                Về danh sách chuyến đi
+              </Link>
+            </Button>
+          </div>
         </div>
       )
     }

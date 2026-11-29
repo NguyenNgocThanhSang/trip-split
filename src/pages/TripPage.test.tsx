@@ -7,7 +7,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useAdmin } from '@/data/auth'
+import { useAuth } from '@/data/auth'
 import { useExpenses } from '@/data/expenses'
 import { addPayment, usePayments } from '@/data/payments'
 import { useTrip } from '@/data/trips'
@@ -19,7 +19,7 @@ vi.mock('@/data/firebase', () => ({
 }))
 
 vi.mock('@/data/auth', () => ({
-  useAdmin: vi.fn(),
+  useAuth: vi.fn(),
 }))
 
 vi.mock('@/data/trips', () => ({
@@ -45,7 +45,7 @@ vi.mock('@/data/memberQrs', () => ({
   getMemberQr: vi.fn().mockResolvedValue(null),
 }))
 
-const mockUseAdmin = vi.mocked(useAdmin)
+const mockUseAuth = vi.mocked(useAuth)
 const mockUseTrip = vi.mocked(useTrip)
 const mockUseExpenses = vi.mocked(useExpenses)
 const mockUsePayments = vi.mocked(usePayments)
@@ -55,6 +55,7 @@ const ts = {} as Trip['createdAt']
 
 const sampleTrip: Trip = {
   id: 'trip123456',
+  ownerUid: 'alice-uid',
   name: 'Đà Lạt 2026',
   members: [
     {
@@ -97,7 +98,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   window.localStorage.clear()
-  mockUseAdmin.mockReturnValue({ status: 'signed-out' })
+  mockUseAuth.mockReturnValue({ status: 'signed-out' })
   mockUseTrip.mockReturnValue({ status: 'ok', trip: sampleTrip })
   mockUseExpenses.mockReturnValue({ status: 'ok', expenses: [] })
   mockUsePayments.mockReturnValue({ status: 'ok', payments: [] })
@@ -298,5 +299,110 @@ describe('TripPage deep-link ?pay=', () => {
     expect(screen.getByText('Vietcombank')).toBeInTheDocument()
     expect(screen.getByText('0123456789')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Copy STK' })).toBeInTheDocument()
+  })
+
+  it('hiện menu quản trị ⋮ trỏ tới /trips/:tripId khi người xem chính là chủ chuyến đi (ownerUid)', async () => {
+    const user = userEvent.setup()
+    window.localStorage.setItem('tripsplit:me:trip123456', 'sang')
+    mockUseAuth.mockReturnValue({
+      status: 'verified',
+      user: { uid: 'alice-uid', email: 'alice@example.com', displayName: 'Alice' },
+      tokenRevision: 1,
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/t/trip123456']}>
+        <Routes>
+          <Route path="/t/:tripId" element={<TripPage />} />
+          <Route path="/trips/:tripId" element={<div data-testid="edit-trip-route">Sửa chuyến</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(screen.queryByText(/bạn là người tạo chuyến này/i)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Menu quản trị chuyến đi' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Chỉnh sửa chuyến đi' }))
+    expect(screen.getByTestId('edit-trip-route')).toBeInTheDocument()
+  })
+
+  it('ẩn menu ⋮, ghi nhận thanh toán với guest và hiện link đăng nhập khi user khác mở link chuyến đi', async () => {
+    const user = userEvent.setup()
+    window.localStorage.setItem('tripsplit:me:trip123456', 'chung')
+    mockUseAuth.mockReturnValue({
+      status: 'verified',
+      user: { uid: 'bob-uid', email: 'bob@example.com', displayName: 'Bob' },
+      tokenRevision: 1,
+    })
+    const sharedExpense: Expense = {
+      id: 'e1',
+      name: 'Tiền phòng',
+      amount: 200000,
+      payerId: 'sang',
+      participantIds: ['sang', 'chung'],
+      fixedAmounts: {},
+      note: '',
+      date: '2026-12-20',
+      createdBy: 'admin',
+      createdAt: ts,
+      updatedAt: ts,
+    }
+    mockUseExpenses.mockReturnValue({ status: 'ok', expenses: [sharedExpense] })
+
+    render(
+      <MemoryRouter initialEntries={['/t/trip123456']}>
+        <Routes>
+          <Route path="/t/:tripId" element={<TripPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(screen.queryByRole('button', { name: 'Menu quản trị chuyến đi' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /bạn là người tạo chuyến này\? đăng nhập/i })).toHaveAttribute(
+      'href',
+      '/login?next=%2Ft%2Ftrip123456',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Đã chuyển' }))
+    await user.click(screen.getByRole('button', { name: 'Xác nhận đã chuyển' }))
+    expect(mockAddPayment).toHaveBeenCalledWith(
+      expect.anything(),
+      'trip123456',
+      expect.objectContaining({ fromId: 'chung', toId: 'sang', amount: 100000 }),
+      'guest',
+    )
+  })
+
+  it('hiện nút Copy link mở bằng Safari/Chrome ở chân trang khi xem trong WebView Zalo/Messenger (B6)', async () => {
+    const user = userEvent.setup()
+    window.localStorage.setItem('tripsplit:me:trip123456', 'chung')
+    const originalUa = navigator.userAgent
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4) AppleWebKit/605.1.15 Mobile/21E219 Zalo iOS/24.02.01',
+    })
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+
+    try {
+      render(
+        <MemoryRouter initialEntries={['/t/trip123456']}>
+          <Routes>
+            <Route path="/t/:tripId" element={<TripPage />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+
+      const btn = screen.getByRole('button', { name: /copy link, mở bằng safari\/chrome/i })
+      await user.click(btn)
+      expect(writeText).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true,
+        value: originalUa,
+      })
+    }
   })
 })
