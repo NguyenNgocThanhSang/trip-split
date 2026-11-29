@@ -372,7 +372,7 @@ describe('TripPage deep-link ?pay=', () => {
     )
   })
 
-  it('hiện nút Copy link mở bằng Safari/Chrome ở chân trang khi xem trong WebView Zalo/Messenger (B6)', async () => {
+  it('hiện cả link đăng nhập Email/Mật khẩu lẫn nút Copy link mở bằng Safari/Chrome khi xem trong WebView Zalo/Messenger (PR-C §6.2)', async () => {
     const user = userEvent.setup()
     window.localStorage.setItem('tripsplit:me:trip123456', 'chung')
     const originalUa = navigator.userAgent
@@ -394,6 +394,10 @@ describe('TripPage deep-link ?pay=', () => {
           </Routes>
         </MemoryRouter>,
       )
+
+      expect(
+        screen.getByRole('link', { name: /đăng nhập email\/mật khẩu/i }),
+      ).toHaveAttribute('href', '/login?next=%2Ft%2Ftrip123456')
 
       const btn = screen.getByRole('button', { name: /copy link, mở bằng safari\/chrome/i })
       await user.click(btn)
