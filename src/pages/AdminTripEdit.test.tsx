@@ -176,6 +176,7 @@ describe('AdminTripEdit', () => {
       <MemoryRouter initialEntries={['/trips/new']}>
         <Routes>
           <Route path="/trips/new" element={<AdminTripEdit />} />
+          <Route path="/trips/:tripId" element={<EditDestinationMarker />} />
         </Routes>
       </MemoryRouter>,
     )
@@ -338,5 +339,68 @@ describe('AdminTripEdit', () => {
       'href',
       '/trips',
     )
+  })
+
+  it('lọc thành viên theo tên không dấu, ngân hàng hoặc STK và giữ nguyên các người đã chọn theo đúng thứ tự tick', async () => {
+    const user = userEvent.setup()
+    render(
+      <MemoryRouter initialEntries={['/trips/new']}>
+        <Routes>
+          <Route path="/trips/new" element={<AdminTripEdit />} />
+          <Route path="/trips/:tripId" element={<EditDestinationMarker />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await user.type(screen.getByLabelText(/tên chuyến đi/i), 'Phú Quốc 2026')
+    const searchbox = screen.getByRole('searchbox', { name: 'Tìm thành viên trong danh bạ' })
+
+    // Tìm theo tên tiếng Việt không dấu rồi tick chọn
+    await user.type(searchbox, 'mo')
+    expect(screen.getByRole('checkbox', { name: 'Mơ' })).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: 'Sang' })).not.toBeInTheDocument()
+    expect(screen.getByText('Hiển thị 1 / 3 người')).toBeInTheDocument()
+    await user.click(screen.getByRole('checkbox', { name: 'Mơ' }))
+
+    // Đổi từ khóa sang STK và tick thêm người thứ 2 — người đã chọn trước đó vẫn giữ nguyên
+    await user.clear(searchbox)
+    await user.type(searchbox, '19001122')
+    expect(screen.getByRole('checkbox', { name: 'Chung' })).toBeInTheDocument()
+    await user.click(screen.getByRole('checkbox', { name: 'Chung' }))
+
+    // Nhấn Enter trong ô tìm kiếm không được vô tình submit form chuyến đi
+    await user.type(searchbox, '{Enter}')
+    expect(mockCreateTrip).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Lưu' }))
+
+    expect(mockCreateTrip).toHaveBeenCalledTimes(1)
+    const [, , tripInput] = mockCreateTrip.mock.calls[0]
+    expect(tripInput.members.map((m) => m.id)).toEqual(['mo', 'chung'])
+  })
+
+  it('hiện thông báo không tìm thấy thành viên và khôi phục danh sách khi bấm Xóa tìm kiếm', async () => {
+    const user = userEvent.setup()
+    render(
+      <MemoryRouter initialEntries={['/trips/new']}>
+        <Routes>
+          <Route path="/trips/new" element={<AdminTripEdit />} />
+          <Route path="/trips/:tripId" element={<EditDestinationMarker />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    const searchbox = screen.getByRole('searchbox', { name: 'Tìm thành viên trong danh bạ' })
+    await user.type(searchbox, 'khongcoai')
+
+    expect(screen.getByText(/không tìm thấy thành viên khớp với/i)).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: 'Sang' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Xóa tìm kiếm' }))
+
+    expect(searchbox).toHaveValue('')
+    expect(screen.getByRole('checkbox', { name: 'Sang' })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Mơ' })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Chung' })).toBeInTheDocument()
   })
 })
