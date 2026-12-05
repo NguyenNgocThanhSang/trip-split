@@ -14,6 +14,7 @@ import {
   Users,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { SearchInput } from '@/components/SearchInput'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -46,6 +47,7 @@ import {
 import type { Expense, Friend, Member, Payment, Trip } from '@/data/types'
 import { logError, logWarn } from '@/lib/logger'
 import { memberInUse } from '@/lib/members'
+import { matchesFriendSearch } from '@/lib/search'
 
 /** Mục chọn thành viên kết hợp giữa danh bạ hiện hành và thành viên cũ đã lưu trong chuyến. */
 interface MemberChoice {
@@ -103,6 +105,7 @@ function TripEditorForm({
   const [isSaving, setIsSaving] = useState(false)
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
+  const [memberSearchQuery, setMemberSearchQuery] = useState('')
 
   const friendsById = useMemo(
     () => new Map(friendsState.friends.map((f) => [f.id, f])),
@@ -114,10 +117,12 @@ function TripEditorForm({
     [initialTrip],
   )
 
-  const selectedIds = useMemo(
-    () => new Set(selectedMembers.map((m) => m.id)),
+  const selectedById = useMemo(
+    () => new Map(selectedMembers.map((m) => [m.id, m])),
     [selectedMembers],
   )
+
+  const selectedIds = useMemo(() => new Set(selectedById.keys()), [selectedById])
 
   const lockedMemberIds = useMemo(() => {
     if (!isEditing) {
@@ -148,6 +153,26 @@ function TripEditorForm({
     }
     return choices
   }, [friendsState.friends, selectedMembers, friendsById])
+
+  const hasMemberSearchQuery = memberSearchQuery.trim().length > 0
+  const filteredMemberChoices = useMemo(() => {
+    if (!hasMemberSearchQuery) {
+      return memberChoices
+    }
+    return memberChoices.filter((choice) => {
+      // Ưu tiên thông tin snapshot đang chọn để khớp đúng dữ liệu ngân hàng đang hiển thị trên dòng đó
+      const activeInfo = selectedById.get(choice.id) ?? choice.friend ?? choice.member
+      return matchesFriendSearch(
+        {
+          name: choice.name,
+          bankShortName: activeInfo?.bankShortName,
+          accountNo: activeInfo?.accountNo,
+          accountName: activeInfo?.accountName,
+        },
+        memberSearchQuery,
+      )
+    })
+  }, [memberChoices, selectedById, hasMemberSearchQuery, memberSearchQuery])
 
   const trimmedName = name.trim()
   const dateError =
@@ -477,55 +502,85 @@ function TripEditorForm({
             )}
 
             {memberChoices.length > 0 && (
-              <ul className="flex flex-col gap-2">
-                {memberChoices.map((choice) => {
-                  const checked = selectedIds.has(choice.id)
-                  const isLockedMember = checked && lockedMemberIds.has(choice.id)
-                  const checkboxId = `trip-member-${choice.id}`
-                  const selectedSnapshot = checked
-                    ? selectedMembers.find((m) => m.id === choice.id)
-                    : undefined
-                  const bankInfo = selectedSnapshot
-                    ? [selectedSnapshot.bankShortName, selectedSnapshot.accountNo]
-                        .filter(Boolean)
-                        .join(' · ')
-                    : [choice.friend?.bankShortName, choice.friend?.accountNo]
-                        .filter(Boolean)
-                        .join(' · ')
+              <div className="flex flex-col gap-2.5">
+                <SearchInput
+                  value={memberSearchQuery}
+                  onChange={setMemberSearchQuery}
+                  placeholder="Tìm tên, ngân hàng, số tài khoản..."
+                  ariaLabel="Tìm thành viên trong danh bạ"
+                />
 
-                  return (
-                    <li
-                      key={choice.id}
-                      className="flex items-start gap-3 rounded-lg border p-3"
+                {hasMemberSearchQuery && filteredMemberChoices.length > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    Hiển thị {filteredMemberChoices.length} / {memberChoices.length} người
+                  </p>
+                )}
+
+                {hasMemberSearchQuery && filteredMemberChoices.length === 0 ? (
+                  <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed p-4 text-center">
+                    <p className="text-xs text-muted-foreground">
+                      Không tìm thấy thành viên khớp với &ldquo;{memberSearchQuery.trim()}&rdquo;.
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-11"
+                      onClick={() => setMemberSearchQuery('')}
                     >
-                      <input
-                        id={checkboxId}
-                        type="checkbox"
-                        checked={checked}
-                        disabled={isLockedMember}
-                        onChange={() => handleToggleMember(choice)}
-                        className="mt-0.5 size-5 shrink-0 accent-primary"
-                      />
-                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <label
-                          htmlFor={checkboxId}
-                          className="cursor-pointer text-sm font-medium leading-snug"
+                      Xóa tìm kiếm
+                    </Button>
+                  </div>
+                ) : (
+                  <ul className="flex flex-col gap-2">
+                    {filteredMemberChoices.map((choice) => {
+                      const checked = selectedIds.has(choice.id)
+                      const isLockedMember = checked && lockedMemberIds.has(choice.id)
+                      const checkboxId = `trip-member-${choice.id}`
+                      const selectedSnapshot = checked ? selectedById.get(choice.id) : undefined
+                      const bankInfo = selectedSnapshot
+                        ? [selectedSnapshot.bankShortName, selectedSnapshot.accountNo]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : [choice.friend?.bankShortName, choice.friend?.accountNo]
+                            .filter(Boolean)
+                            .join(' · ')
+
+                      return (
+                        <li
+                          key={choice.id}
+                          className="flex items-start gap-3 rounded-lg border p-3"
                         >
-                          {choice.name}
-                        </label>
-                        {bankInfo && (
-                          <p className="truncate text-xs text-muted-foreground">{bankInfo}</p>
-                        )}
-                        {isLockedMember && (
-                          <p className="text-xs text-amber-700 dark:text-amber-400">
-                            Đã có trong khoản chi/thanh toán
-                          </p>
-                        )}
-                      </div>
-                    </li>
-                  )
-                })}
-              </ul>
+                          <input
+                            id={checkboxId}
+                            type="checkbox"
+                            checked={checked}
+                            disabled={isLockedMember}
+                            onChange={() => handleToggleMember(choice)}
+                            className="mt-0.5 size-5 shrink-0 accent-primary"
+                          />
+                          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                            <label
+                              htmlFor={checkboxId}
+                              className="cursor-pointer text-sm font-medium leading-snug"
+                            >
+                              {choice.name}
+                            </label>
+                            {bankInfo && (
+                              <p className="truncate text-xs text-muted-foreground">{bankInfo}</p>
+                            )}
+                            {isLockedMember && (
+                              <p className="text-xs text-amber-700 dark:text-amber-400">
+                                Đã có trong khoản chi/thanh toán
+                              </p>
+                            )}
+                          </div>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </div>
             )}
 
             {needsMoreMembers && (

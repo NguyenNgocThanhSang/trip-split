@@ -2,7 +2,7 @@
  * Màn hình quản lý danh bạ bạn bè cá nhân (`/friends`).
  * Cho phép thêm, sửa, xóa bạn bè kèm thông tin ngân hàng (VietQR) và ảnh QR MoMo tĩnh đã nén trong `users/{uid}/friends`.
  */
-import { type ChangeEvent, type FormEvent, useState } from 'react'
+import { type ChangeEvent, type FormEvent, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   AlertCircle,
@@ -17,6 +17,7 @@ import {
 import { toast } from 'sonner'
 import { BankPicker } from '@/components/BankPicker'
 import { ResponsiveModal } from '@/components/ResponsiveModal'
+import { SearchInput } from '@/components/SearchInput'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -40,6 +41,7 @@ import type { Friend } from '@/data/types'
 import { findBank } from '@/lib/banks'
 import { compressQrImage } from '@/lib/image'
 import { logError } from '@/lib/logger'
+import { filterFriendsByQuery } from '@/lib/search'
 import { toAscii } from '@/lib/vietqr'
 
 const ACCOUNT_NO_PATTERN = /^[0-9A-Za-z]+$/
@@ -79,6 +81,13 @@ export function AdminFriends() {
 
   const [deletingFriend, setDeletingFriend] = useState<Friend | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+
+  const hasSearchQuery = searchQuery.trim().length > 0
+  const filteredFriends = useMemo(
+    () => filterFriendsByQuery(friends, searchQuery),
+    [friends, searchQuery],
+  )
 
   const trimmedName = name.trim()
   const normalizedAccountName = normalizeAccountName(accountName)
@@ -295,63 +304,98 @@ export function AdminFriends() {
       )}
 
       {status === 'ok' && friends.length > 0 && (
-        <ul className="flex flex-col gap-3">
-          {friends.map((friend) => (
-            <li key={friend.id}>
-              <Card size="sm">
-                <CardContent className="flex items-start justify-between gap-3">
-                  <div className="flex min-w-0 flex-1 flex-col gap-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate font-medium">{friend.name}</span>
-                      {friend.momoQrDataUrl && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-                          <QrCode className="size-3" />
-                          QR MoMo
-                        </span>
-                      )}
-                    </div>
+        <div className="flex flex-col gap-3">
+          <SearchInput
+            value={searchQuery}
+            onChange={setSearchQuery}
+            placeholder="Tìm tên, ngân hàng, số tài khoản..."
+            ariaLabel="Tìm kiếm bạn bè"
+          />
 
-                    {(friend.bankShortName || friend.accountNo) && (
-                      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                        <Building2 className="size-3.5 shrink-0" />
-                        <span className="truncate">
-                          {[friend.bankShortName, friend.accountNo].filter(Boolean).join(' · ')}
-                        </span>
-                      </p>
-                    )}
+          {hasSearchQuery && filteredFriends.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              Hiển thị {filteredFriends.length} / {friends.length} bạn bè
+            </p>
+          )}
 
-                    {friend.accountName && (
-                      <p className="truncate text-xs text-muted-foreground">{friend.accountName}</p>
-                    )}
-                  </div>
+          {hasSearchQuery && filteredFriends.length === 0 ? (
+            <Card>
+              <CardContent className="flex flex-col items-center gap-3 py-8 text-center">
+                <p className="text-sm text-muted-foreground">
+                  Không tìm thấy bạn bè khớp với &ldquo;{searchQuery.trim()}&rdquo;.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={() => setSearchQuery('')}
+                >
+                  Xóa tìm kiếm
+                </Button>
+              </CardContent>
+            </Card>
+          ) : (
+            <ul className="flex flex-col gap-3">
+              {filteredFriends.map((friend) => (
+                <li key={friend.id}>
+                  <Card size="sm">
+                    <CardContent className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate font-medium">{friend.name}</span>
+                          {friend.momoQrDataUrl && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+                              <QrCode className="size-3" />
+                              QR MoMo
+                            </span>
+                          )}
+                        </div>
 
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="min-h-11 min-w-11"
-                      aria-label={`Sửa ${friend.name}`}
-                      onClick={() => openEditModal(friend)}
-                    >
-                      <Pencil />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="min-h-11 min-w-11 text-destructive hover:text-destructive"
-                      aria-label={`Xóa ${friend.name}`}
-                      onClick={() => setDeletingFriend(friend)}
-                    >
-                      <Trash2 />
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
-            </li>
-          ))}
-        </ul>
+                        {(friend.bankShortName || friend.accountNo) && (
+                          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                            <Building2 className="size-3.5 shrink-0" />
+                            <span className="truncate">
+                              {[friend.bankShortName, friend.accountNo].filter(Boolean).join(' · ')}
+                            </span>
+                          </p>
+                        )}
+
+                        {friend.accountName && (
+                          <p className="truncate text-xs text-muted-foreground">
+                            {friend.accountName}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="min-h-11 min-w-11"
+                          aria-label={`Sửa ${friend.name}`}
+                          onClick={() => openEditModal(friend)}
+                        >
+                          <Pencil />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="min-h-11 min-w-11 text-destructive hover:text-destructive"
+                          aria-label={`Xóa ${friend.name}`}
+                          onClick={() => setDeletingFriend(friend)}
+                        >
+                          <Trash2 />
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
 
       <ResponsiveModal

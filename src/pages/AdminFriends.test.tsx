@@ -42,6 +42,28 @@ const sampleFriend: Friend = {
   updatedAt: {} as Friend['updatedAt'],
 }
 
+const sampleFriendPhung: Friend = {
+  id: 'f2',
+  name: 'Phụng',
+  bankBin: '970407',
+  bankShortName: 'Techcombank',
+  accountNo: '19034567890011',
+  accountName: 'TRAN THI MY PHUNG',
+  createdAt: {} as Friend['createdAt'],
+  updatedAt: {} as Friend['updatedAt'],
+}
+
+const sampleFriendMo: Friend = {
+  id: 'f3',
+  name: 'Mơ',
+  bankBin: '970422',
+  bankShortName: 'MBBank',
+  accountNo: '098765432100',
+  accountName: 'LE THI MO',
+  createdAt: {} as Friend['createdAt'],
+  updatedAt: {} as Friend['updatedAt'],
+}
+
 beforeAll(() => {
   // Giả lập màn hình desktop (>= 768px) để ResponsiveModal dùng Dialog thay vì Drawer vaul trong jsdom
   Object.defineProperty(window, 'matchMedia', {
@@ -194,5 +216,68 @@ describe('AdminFriends', () => {
 
     expect(mockDeleteFriend).toHaveBeenCalledTimes(1)
     expect(mockDeleteFriend).toHaveBeenCalledWith(expect.anything(), 'alice-uid', 'f1')
+  })
+
+  it('ẩn ô tìm kiếm khi danh bạ trống và lọc được bạn bè theo tên không dấu, ngân hàng hoặc STK', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(
+      <MemoryRouter>
+        <AdminFriends />
+      </MemoryRouter>,
+    )
+
+    expect(screen.queryByRole('searchbox', { name: 'Tìm kiếm bạn bè' })).not.toBeInTheDocument()
+
+    mockUseFriends.mockReturnValue({
+      status: 'ok',
+      friends: [sampleFriend, sampleFriendPhung, sampleFriendMo],
+    })
+    rerender(
+      <MemoryRouter>
+        <AdminFriends />
+      </MemoryRouter>,
+    )
+
+    const searchbox = screen.getByRole('searchbox', { name: 'Tìm kiếm bạn bè' })
+
+    // Tìm theo tên tiếng Việt không dấu
+    await user.type(searchbox, 'phung')
+    expect(screen.getByText('Phụng')).toBeInTheDocument()
+    expect(screen.queryByText('Sang')).not.toBeInTheDocument()
+    expect(screen.queryByText('Mơ')).not.toBeInTheDocument()
+    expect(screen.getByText('Hiển thị 1 / 3 bạn bè')).toBeInTheDocument()
+
+    // Tìm theo tên ngân hàng
+    await user.clear(searchbox)
+    await user.type(searchbox, 'MBBank')
+    expect(screen.getByText('Mơ')).toBeInTheDocument()
+    expect(screen.queryByText('Sang')).not.toBeInTheDocument()
+
+    // Tìm theo số tài khoản
+    await user.clear(searchbox)
+    await user.type(searchbox, '012345')
+    expect(screen.getByText('Sang')).toBeInTheDocument()
+    expect(screen.queryByText('Phụng')).not.toBeInTheDocument()
+  })
+
+  it('hiển thị thông báo khi không khớp ai và khôi phục danh sách khi bấm Xóa tìm kiếm', async () => {
+    const user = userEvent.setup()
+    mockUseFriends.mockReturnValue({
+      status: 'ok',
+      friends: [sampleFriend, sampleFriendPhung],
+    })
+    renderAdminFriends()
+
+    const searchbox = screen.getByRole('searchbox', { name: 'Tìm kiếm bạn bè' })
+    await user.type(searchbox, 'khongtontai')
+
+    expect(screen.getByText(/không tìm thấy bạn bè khớp với/i)).toBeInTheDocument()
+    expect(screen.queryByText('Sang')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Xóa tìm kiếm' }))
+
+    expect(searchbox).toHaveValue('')
+    expect(screen.getByText('Sang')).toBeInTheDocument()
+    expect(screen.getByText('Phụng')).toBeInTheDocument()
   })
 })
