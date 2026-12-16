@@ -443,8 +443,12 @@ formatVND(190000)          // "190.000đ"  (chèn "." bằng regex, không phụ
 formatSignedVND(826250)    // "+826.250đ";  -273750 → "-273.750đ";  0 → "0đ"
 parseVND(input, { allowZero = false } = {}): VND | null
 ```
+`parseVND` hỗ trợ nhập nhanh các số hạng viết tắt nối bằng `+`/`-`, tính lần lượt từ trái sang phải; mỗi số hạng có thể có hậu tố tiền tệ riêng. Biểu thức phải hoàn chỉnh, tổng cuối vẫn tuân thủ biên `[allowZero ? 0 : 1, 1.000.000.000]`.
+
 | Input | Kết quả |
 |---|---|
+| `45`, `190` (số nguyên trần 1–3 chữ số) | 45000, 190000 |
+| `4500`, `45500`, `45.500` | 4500, 45500, 45500 |
 | `190000`, `190.000`, `190,000`, `190 000`, `190.000đ`, `190000 vnd` | 190000 |
 | `190k`, `190K` | 190000 |
 | `45k5`, `45.5k`, `45,5k` | 45500 |
@@ -452,12 +456,17 @@ parseVND(input, { allowZero = false } = {}): VND | null
 | `1tr2`, `1.2tr`, `1,2tr`, `1m2` | 1200000 |
 | `1tr25`, `1tr250` | 1250000 |
 | `1tr05`, `1tr050`, `1tr50k` | 1050000 |
+| `45k+35k` | 80000 |
+| `200k - 20k + 15k5` | 195500 |
+| `80.000đ + 15k` | 95000 |
+| `1tr2 - 200k` | 1000000 |
 | `0` với `allowZero: true` (ô số cố định) | 0 |
-| `0` mặc định, `""`, `abc`, `-5k`, `12.34.56`, `> 1 tỷ` | null |
+| `0` mặc định, `""`, `abc`, `-5k`, `45k+`, `12.34.56`, `> 1 tỷ` | null |
 
-Quy tắc: `trim` + `toLowerCase`, bỏ hậu tố `đ`/`d`/`vnd`/`vnđ`; có dấu `-` → null.
+Quy tắc: chuẩn hóa Unicode NFC, `trim` + `toLowerCase`, dấu `−`/`–` được hiểu là `-`; bỏ hậu tố `đ`/`d`/`vnd`/`vnđ` ở cuối từng số hạng. Dấu `+` đầu được phép, dấu `-` đầu không. Số nguyên trần không có hậu tố hoặc dấu phân cách từ 1–3 chữ số được hiểu theo nghìn VND (`45` = 45.000); từ 4 chữ số trở lên là VND nguyên (`45500` = 45.500). Số có dấu phân cách hàng nghìn hoặc hậu tố tiền tường minh vẫn giữ cách hiểu hiện tại.
+- Chỉ hỗ trợ `+` và `-`; từ chối toán tử liên tiếp, biểu thức cụt, số hạng sai định dạng và tràn số an toàn. Các phép tính thực hiện trái sang phải.
 - Có hậu tố `k`/`tr`/`triệu`/`trieu`/`m`: `.`/`,` trước hậu tố là dấu thập phân; số sau hậu tố là phần lẻ đọc như chữ số thập phân (`1tr2` = 1,2tr; `1tr05` = 1,05tr; `45k5` = 45,5k); dạng ghép `XtrYk` = X triệu + Y nghìn.
-- Không có hậu tố: `.`/`,`/khoảng trắng là dấu hàng nghìn, chỉ hợp lệ khi đúng nhóm 3 chữ số.
+- Không có hậu tố: `.`/`,`/khoảng trắng là dấu hàng nghìn, chỉ hợp lệ khi đúng nhóm 3 chữ số; số trần ngắn không dấu phân cách áp dụng quy tắc nghìn nêu trên.
 - Kết quả làm tròn về số nguyên, kiểm biên `[allowZero ? 0 : 1, 1.000.000.000]`.
 
 ### 8.2 `split.ts`

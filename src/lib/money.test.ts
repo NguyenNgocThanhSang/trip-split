@@ -37,6 +37,12 @@ describe('formatSignedVND', () => {
 
 describe('parseVND', () => {
   it.each([
+    ['45', 45000],
+    ['190', 190000],
+    ['4500', 4500],
+    ['45500', 45500],
+    ['45.500', 45500],
+    ['45đ', 45],
     ['190000', 190000],
     ['190.000', 190000],
     ['190,000', 190000],
@@ -94,6 +100,8 @@ describe('parseVND', () => {
   })
 
   it('cộng và trừ nhiều số hạng, kể cả khi trộn cách viết và hậu tố tiền tệ', () => {
+    expect(parseVND('45+15k')).toBe(60000)
+    expect(parseVND('45+45500')).toBe(90500)
     expect(parseVND('45k+35k')).toBe(80000)
     expect(parseVND('200k - 20k + 15k5')).toBe(195500)
     expect(parseVND('80.000đ + 15k')).toBe(95000)

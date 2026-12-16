@@ -50,7 +50,9 @@ export function formatSignedVND(n: VND): string {
  * Hậu tố đơn vị tiền được bỏ riêng cho từng số hạng trước khi thử các định dạng.
  */
 function parseSingleVNDTerm(rawTerm: string): number | null {
-  const s = rawTerm.trim().replace(/\s*(?:vnđ|vnd|đ|d)$/, '').trim()
+  const trimmedTerm = rawTerm.trim()
+  const hasCurrencySuffix = /(?:vnđ|vnd|đ|d)$/i.test(trimmedTerm)
+  const s = trimmedTerm.replace(/\s*(?:vnđ|vnd|đ|d)$/i, '').trim()
   if (!s) return null
 
   let value: number | null = null
@@ -68,7 +70,9 @@ function parseSingleVNDTerm(rawTerm: string): number | null {
   } else if ((match = s.match(/^(\d+(?:[.,]\d+)?)\s*k$/))) {
     value = Math.round(Number(match[1].replace(',', '.')) * 1_000)
   } else if (/^\d+$/.test(s)) {
-    value = Number(s)
+    // Số trần ngắn được tính theo nghìn để khớp thói quen nhập tiền; hậu tố tiền tường minh giữ nguyên VND.
+    const amount = Number(s)
+    value = !hasCurrencySuffix && s.length <= 3 ? amount * 1_000 : amount
   } else if (/^\d{1,3}(?:(?:\.\d{3})+|(?:,\d{3})+|(?: \d{3})+)$/.test(s)) {
     value = Number(s.replace(/[., ]/g, ''))
   }

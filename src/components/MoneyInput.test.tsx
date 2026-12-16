@@ -25,6 +25,17 @@ describe('MoneyInput', () => {
     expect(screen.getByText('= 190.000đ')).toBeInTheDocument()
   })
 
+  it('hiểu số trần ngắn là nghìn VND và vẫn preview theo VND', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(<MoneyInput value={null} onChange={onChange} aria-label="Số tiền" />)
+
+    await user.type(screen.getByLabelText('Số tiền'), '45')
+
+    expect(onChange).toHaveBeenLastCalledWith(45000)
+    expect(screen.getByText('= 45.000đ')).toBeInTheDocument()
+  })
+
   it('trả về null và hiện thông báo "Số tiền không hợp lệ" khi nhập "abc"', async () => {
     const user = userEvent.setup()
     const onChange = vi.fn()
