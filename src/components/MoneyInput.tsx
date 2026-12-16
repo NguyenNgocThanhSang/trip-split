@@ -1,14 +1,14 @@
 /**
- * Ô nhập số tiền VND hỗ trợ cách gõ viết tắt tiếng Việt (`190k`, `1tr2`, `45k5`) và hiển thị preview rõ ràng.
- * Dùng `inputMode="text"` trên di động để mở được bàn phím có chữ `k`/`tr`.
+ * Ô nhập tiền VND hỗ trợ viết tắt và phép cộng/trừ nhanh, giữ nguyên nội dung đang gõ và hiển thị preview.
+ * Không tự định dạng lại biểu thức giữa lúc nhập để người dùng tiếp tục sửa phép tính.
  */
 import { type ChangeEvent, useState } from 'react'
 import { Input } from '@/components/ui/input'
-import { formatVND, parseVND } from '@/lib/money'
+import { formatVND, isIncompleteMoneyExpression, parseVND } from '@/lib/money'
 import type { VND } from '@/lib/types'
 import { cn } from 'cn'
 
-/** Props của component `MoneyInput`. */
+/** Các thuộc tính điều khiển giá trị, trạng thái và nội dung hiển thị của ô nhập tiền. */
 export interface MoneyInputProps {
   /** Số tiền nguyên VND hiện tại, hoặc `null` nếu đang trống / không hợp lệ. */
   value: VND | null
@@ -26,12 +26,12 @@ export interface MoneyInputProps {
   disabled?: boolean
   /** Class CSS bổ sung cho thẻ `<Input>`. */
   className?: string
-  /** Báo cho form cha biết ô đang có văn bản sai định dạng (`text !== ''` nhưng `parseVND === null`). */
+  /** Báo cho form cha biết văn bản hiện tại chưa tạo thành giá trị tiền hợp lệ. */
   onInvalidChange?: (invalid: boolean) => void
 }
 
 /**
- * Ô nhập tiền VND kèm dòng xem trước `= 190.000đ` hoặc cảnh báo `"Số tiền không hợp lệ"`.
+ * Hiển thị ô nhập tiền VND, preview kết quả, gợi ý biểu thức đang nhập dở hoặc cảnh báo khi dữ liệu sai.
  *
  * @param props - Giá trị `value`, callback `onChange` và các tùy chọn hiển thị
  * @returns Khối ô nhập tiền kèm dòng preview hoặc thông báo lỗi
@@ -49,6 +49,7 @@ export function MoneyInput({
 }: MoneyInputProps) {
   const [text, setText] = useState<string>(() => (value !== null ? formatVND(value) : ''))
   const [prevValue, setPrevValue] = useState<VND | null>(value)
+  const [isFocused, setIsFocused] = useState(false)
 
   // Chỉ đồng bộ lại chuỗi hiển thị khi prop `value` đổi từ bên ngoài khác với những gì `text` đang biểu diễn
   if (value !== prevValue) {
@@ -61,7 +62,9 @@ export function MoneyInput({
 
   const trimmed = text.trim()
   const parsed = trimmed ? parseVND(trimmed, { allowZero }) : null
-  const isInvalid = trimmed.length > 0 && parsed === null
+  const isIncomplete = isIncompleteMoneyExpression(trimmed)
+  const showIncompleteHint = isFocused && isIncomplete
+  const isInvalid = trimmed.length > 0 && parsed === null && !showIncompleteHint
 
   /**
    * Phân tích ngay chuỗi người dùng vừa gõ bằng `parseVND` và cập nhật trạng thái hợp lệ cho form cha.
@@ -92,6 +95,8 @@ export function MoneyInput({
         inputMode="text"
         value={text}
         onChange={handleChange}
+        onFocus={() => setIsFocused(true)}
+        onBlur={() => setIsFocused(false)}
         placeholder={placeholder}
         aria-label={ariaLabel}
         aria-invalid={isInvalid}
@@ -100,6 +105,9 @@ export function MoneyInput({
       />
       {trimmed.length > 0 && parsed !== null && (
         <p className="text-xs text-muted-foreground tabular-nums">= {formatVND(parsed)}</p>
+      )}
+      {showIncompleteHint && (
+        <p className="text-xs text-muted-foreground">Nhập tiếp số tiền...</p>
       )}
       {isInvalid && (
         <p role="alert" className="text-xs text-destructive">

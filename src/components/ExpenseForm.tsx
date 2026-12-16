@@ -240,7 +240,7 @@ export function ExpenseForm({
           value={amount}
           onChange={setAmount}
           onInvalidChange={setIsAmountInvalid}
-          placeholder="Ví dụ: 190k, 1tr2..."
+          placeholder="Ví dụ: 190k, 45k+35k, 1tr2..."
           disabled={isSubmitting}
         />
       </div>

@@ -1,9 +1,9 @@
 /**
  * Bộ kiểm thử đơn vị cho module xử lý tiền tệ VND (`money.ts`).
- * Bao gồm định dạng hiển thị, định dạng có dấu và phân tích chuỗi nhập viết tắt tiếng Việt.
+ * Bao gồm định dạng hiển thị, viết tắt tiền và phép cộng/trừ nhanh trong biểu thức VND.
  */
 import { describe, expect, it } from 'vitest'
-import { formatSignedVND, formatVND, parseVND } from './money'
+import { formatSignedVND, formatVND, isIncompleteMoneyExpression, parseVND } from './money'
 
 describe('formatVND', () => {
   it('định dạng số tiền dương, bằng 0 và âm theo dấu chấm hàng nghìn và hậu tố đ', () => {
@@ -92,4 +92,54 @@ describe('parseVND', () => {
     // Dấu "." trước hậu tố được hiểu là thập phân (1.000k = 1 * 1000); UI sẽ có preview để người dùng thấy ngay
     expect(parseVND('1.000k')).toBe(1000)
   })
+
+  it('cộng và trừ nhiều số hạng, kể cả khi trộn cách viết và hậu tố tiền tệ', () => {
+    expect(parseVND('45k+35k')).toBe(80000)
+    expect(parseVND('200k - 20k + 15k5')).toBe(195500)
+    expect(parseVND('80.000đ + 15k')).toBe(95000)
+    expect(parseVND('1tr2 - 200k')).toBe(1000000)
+    expect(parseVND('+45k + 15k')).toBe(60000)
+  })
+
+  it('chuẩn hóa dấu trừ Unicode trong biểu thức', () => {
+    expect(parseVND('80k − 15k')).toBe(65000)
+    expect(parseVND('80k – 15k')).toBe(65000)
+  })
+
+  it('chỉ cho phép tổng bằng 0 khi bật allowZero và từ chối tổng âm', () => {
+    expect(parseVND('50k - 50k')).toBeNull()
+    expect(parseVND('50k - 50k', { allowZero: true })).toBe(0)
+    expect(parseVND('50k - 60k', { allowZero: true })).toBeNull()
+    expect(parseVND('50k - 60k + 20k')).toBe(10000)
+  })
+
+  it('từ chối biểu thức cụt, toán tử liên tiếp, số hạng sai và tổng vượt biên', () => {
+    for (const expression of [
+      '45k+',
+      '45k-',
+      '45k++10k',
+      '45k+-10k',
+      '45k--10k',
+      '-5k+10k',
+      '45k+abc',
+      '45k+1.5',
+      '1000000000+1',
+    ]) {
+      expect(parseVND(expression)).toBeNull()
+    }
+    expect(parseVND('9007199254740991+1')).toBeNull()
+  })
+})
+
+describe('isIncompleteMoneyExpression', () => {
+  it.each(['45k+', '45k + 10k - ', '80k −'])('nhận diện biểu thức còn chờ số hạng: %s', (input) => {
+    expect(isIncompleteMoneyExpression(input)).toBe(true)
+  })
+
+  it.each(['+', '45k++', 'abc+', '50k-60k+', '45k'])(
+    'không nhận diện biểu thức chưa hợp lệ hoặc đã hoàn chỉnh: %s',
+    (input) => {
+      expect(isIncompleteMoneyExpression(input)).toBe(false)
+    },
+  )
 })

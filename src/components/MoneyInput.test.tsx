@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 /**
- * Kiểm thử ô nhập tiền VND (`MoneyInput`) trên jsdom: hỗ trợ viết tắt `190k`, `allowZero`,
- * preview giá trị định dạng, thông báo khi không hợp lệ và bàn phím `inputMode="text"`.
+ * Kiểm thử ô nhập tiền VND (`MoneyInput`) trên jsdom: viết tắt, phép tính nhanh, preview và trạng thái lỗi.
  */
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MoneyInput } from './MoneyInput'
@@ -52,5 +51,66 @@ describe('MoneyInput', () => {
     render(<MoneyInput value={null} onChange={vi.fn()} aria-label="Số tiền" />)
 
     expect(screen.getByLabelText('Số tiền')).toHaveAttribute('inputmode', 'text')
+  })
+
+  it('cộng biểu thức nhiều số hạng và hiển thị tổng đã định dạng', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(<MoneyInput value={null} onChange={onChange} aria-label="Số tiền" />)
+
+    await user.type(screen.getByLabelText('Số tiền'), '45k+35k')
+
+    expect(onChange).toHaveBeenLastCalledWith(80000)
+    expect(screen.getByText('= 80.000đ')).toBeInTheDocument()
+  })
+
+  it('nối phép cộng vào giá trị ban đầu đang được hiển thị', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(<MoneyInput value={80000} onChange={onChange} aria-label="Số tiền" />)
+
+    await user.type(screen.getByLabelText('Số tiền'), '+15k')
+
+    expect(onChange).toHaveBeenLastCalledWith(95000)
+    expect(screen.getByText('= 95.000đ')).toBeInTheDocument()
+  })
+
+  it('gợi ý khi biểu thức đang dở và báo lỗi sau khi rời ô nhập', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    const onInvalidChange = vi.fn()
+    render(
+      <MoneyInput
+        value={null}
+        onChange={onChange}
+        onInvalidChange={onInvalidChange}
+        aria-label="Số tiền"
+      />,
+    )
+    const input = screen.getByLabelText('Số tiền')
+
+    await user.type(input, '45k+')
+
+    expect(screen.getByText('Nhập tiếp số tiền...')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(input).toHaveAttribute('aria-invalid', 'false')
+    expect(onInvalidChange).toHaveBeenLastCalledWith(true)
+    expect(onChange).toHaveBeenLastCalledWith(null)
+
+    fireEvent.blur(input)
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Số tiền không hợp lệ')
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+  })
+
+  it('báo lỗi cho biểu thức có kết quả âm', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(<MoneyInput value={null} onChange={onChange} aria-label="Số tiền" />)
+
+    await user.type(screen.getByLabelText('Số tiền'), '50k-60k')
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Số tiền không hợp lệ')
+    expect(onChange).toHaveBeenLastCalledWith(null)
   })
 })
